@@ -71,22 +71,9 @@ function setMathFeedback(message) {
 }
 
 function closeMathPanel({ restoreCluster = false } = {}) {
+  gameUI.target = null;
   if (typeof resetMobileInput === "function") resetMobileInput();
-  if (restoreCluster && pendingCluster && g) {
-    pendingCluster.userData.available = true;
-    const away = g.scratch.away.set(
-      g.avatar.position.x - pendingCluster.position.x,
-      0,
-      g.avatar.position.z - pendingCluster.position.z,
-    );
-    away.normalize().multiplyScalar(3.5);
-    g.avatar.position.x = pendingCluster.position.x + away.x;
-    g.avatar.position.z = pendingCluster.position.z + away.z;
-    g.avatar.position.x = clamp(g.avatar.position.x, -WORLD_LIMIT, WORLD_LIMIT);
-    g.avatar.position.z = clamp(g.avatar.position.z, -WORLD_LIMIT, WORLD_LIMIT);
-    g.avatar.position.y = getTerrainHeight(g.avatar.position.x, g.avatar.position.z);
-  }
-
+  if (restoreCluster && pendingCluster) pendingCluster.userData.available = true;
   mathPanel.hidden = true;
   mathVisual.innerHTML = "";
   logicMachine.innerHTML = "";
@@ -97,7 +84,7 @@ function closeMathPanel({ restoreCluster = false } = {}) {
   pendingChallenge = null;
   pendingCluster = null;
   setMathFeedback("");
-  autoLockPointer();
+  focusGameCanvas();
 }
 
 function clearGameState() {
@@ -113,15 +100,15 @@ function closeShop() {
   if (!gameUI.shopOpen) return;
   gameUI.shopOpen = false;
   shopPanel.hidden = true;
-  autoLockPointer();
+  focusGameCanvas();
 }
 
-function closeLabBench({ restorePointer = true } = {}) {
+function closeLabBench({ restoreFocus = true } = {}) {
   if (typeof resetMobileInput === "function") resetMobileInput();
   if (!gameUI.labOpen) return;
   gameUI.labOpen = false;
   labPanel.hidden = true;
-  if (restorePointer) autoLockPointer();
+  if (restoreFocus) focusGameCanvas();
 }
 
 function closeInventory() {
@@ -129,14 +116,11 @@ function closeInventory() {
   if (!gameUI.inventoryOpen) return;
   gameUI.inventoryOpen = false;
   inventoryPanel.hidden = true;
-  autoLockPointer();
+  focusGameCanvas();
 }
 
-function autoLockPointer() {
-  if (!g || !g.running) return;
-  if (!mathPanel.hidden || gameUI.shopOpen || gameUI.labOpen || gameUI.inventoryOpen || gameUI.pointerLocked) return;
-  if (typeof shouldUsePointerLock === "function" && !shouldUsePointerLock()) return;
-  g.renderer.domElement.requestPointerLock();
+function focusGameCanvas() {
+  if (g && g.running && canUseMobileMovement()) gameCanvas.focus();
 }
 
 function updateResourceCounters() {
@@ -169,53 +153,32 @@ function terrainNoise(x, z) {
 }
 
 function terrainFlattenFactor(x, z) {
-  const pads = [
-    { x: 0, z: 0, radius: 7 },
-    { x: storePosition.x, z: storePosition.z, radius: 6.8 },
-    { x: labPosition.x, z: labPosition.z, radius: 7 },
-    { x: -18, z: 18, radius: 5.5 },
-    { x: 23, z: 23, radius: 6 },
-    { x: -12, z: 8, radius: 5 },
-  ];
   let factor = 1;
-  pads.forEach((pad) => {
+  for (const pad of terrainPads) {
     const distance = Math.hypot(x - pad.x, z - pad.z);
     factor = Math.min(factor, smoothStep(pad.radius * 0.45, pad.radius, distance));
-  });
+  }
   return factor;
 }
 
 function getTerrainHeight(x, z) {
-  const rolling = terrainNoise(x, z) * terrainFlattenFactor(x, z) * 0.32;
+  const rolling = terrainNoise(x, z) * terrainFlattenFactor(x, z) * 0.72;
   const edgeDistance = Math.max(Math.abs(x), Math.abs(z));
   const edgeRise = smoothStep(WORLD_EDGE_START + 4, WORLD_LIMIT + 10, edgeDistance) * 1.4;
   return rolling + edgeRise;
 }
 
 function createTerrainMesh() {
-  const geometry = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, 80, 80);
+  const geometry = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, 140, 140);
   const positions = geometry.attributes.position;
   const colors = [];
   const color = new THREE.Color();
-  const lowGrass = new THREE.Color(0x3f8f57);
-  const midGrass = new THREE.Color(0x55b96b);
-  const highGrass = new THREE.Color(0x72d27d);
-  const dryGrass = new THREE.Color(0x8abf62);
   for (let i = 0; i < positions.count; i += 1) {
     const x = positions.getX(i);
     const z = -positions.getY(i);
     const height = getTerrainHeight(x, z);
-    const patch = Math.sin(x * 0.42 + z * 0.18) * 0.5 + Math.cos(z * 0.31 - x * 0.14) * 0.5;
     positions.setZ(i, height);
-    if (height > 1.7) {
-      color.copy(highGrass);
-    } else if (patch > 0.48) {
-      color.copy(dryGrass);
-    } else if (patch < -0.35) {
-      color.copy(lowGrass);
-    } else {
-      color.copy(midGrass);
-    }
+    landscapeTint(x, z, color);
     colors.push(color.r, color.g, color.b);
   }
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -239,16 +202,19 @@ var _gradientMap = null;
 function getGradientMap() {
   if (!_gradientMap) {
     const canvas = document.createElement("canvas");
-    canvas.width = 1;
-    canvas.height = 32;
+    canvas.width = 32;
+    canvas.height = 1;
     const ctx = canvas.getContext("2d");
-    const grad = ctx.createLinearGradient(0, 0, 0, 32);
-    grad.addColorStop(0.0, "#ffffff");
-    grad.addColorStop(0.3, "#c8c8c8");
-    grad.addColorStop(0.65, "#888888");
-    grad.addColorStop(1.0, "#333333");
+    const grad = ctx.createLinearGradient(0, 0, 32, 0);
+    grad.addColorStop(0, '#555555');
+    grad.addColorStop(0.39, '#555555');
+    grad.addColorStop(0.4, '#888888');
+    grad.addColorStop(0.59, '#888888');
+    grad.addColorStop(0.6, '#c8c8c8');
+    grad.addColorStop(0.79, '#c8c8c8');
+    grad.addColorStop(0.8, '#ffffff');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 1, 32);
+    ctx.fillRect(0, 0, 32, 1);
     _gradientMap = new THREE.CanvasTexture(canvas);
     _gradientMap.minFilter = THREE.NearestFilter;
     _gradientMap.magFilter = THREE.NearestFilter;
@@ -286,9 +252,7 @@ function ellipsoid(radius, mat, x, y, z, sx, sy, sz) {
 
 function createWorldObjects(scene, trees) {
   addTrees(scene, trees);
-  createStore(scene);
-  createProfessorPixelLab(scene);
-  createPath(scene);
+
   createPond(scene);
   createCampfire(scene);
   createRuins(scene);
@@ -308,7 +272,7 @@ function addTrees(scene, trees) {
     [0, 10], [5, 9], [-11, 9], [13, -8], [-4, 12],
     [12, 11], [-13, -9], [4, -12], [-8, -12],
     [18, -16], [-20, -6], [-18, -16], [22, 5], [25, -14],
-    [-25, 10], [20, 18], [-22, 20], [28, -22], [-30, -18],
+    [-25, 10], [20, 18], [-22, 20], [28, -22], [-35, -18],
     [15, 26], [-16, 24], [30, 15], [-28, 25], [-32, 0],
     [34, -10], [-36, -14], [32, 22], [-34, 20], [26, 30],
     [-30, 32], [35, -28], [-35, -30], [28, -34], [-26, -35],
@@ -317,6 +281,10 @@ function addTrees(scene, trees) {
   ];
 
   treePositions.forEach(([x, z]) => {
+    if (Math.abs(x + 30) < 3 && z > -24 && z < -13) return;
+    if (Math.hypot(x + 6, z - 8) < 3.6 || Math.hypot(x + 12, z - 8) < 4.65 || Math.hypot(x, z + 21) < 5.7) return;
+    if (Math.abs(x - z) < 2.5 && x > 0 && x < 22) return;
+    if (Math.abs(x) < 2.6 && z < 0) return;
     const scale = 1.2 + Math.random() * 1.0;
     const groundY = getTerrainHeight(x, z);
     const trunk = new THREE.Mesh(
@@ -339,7 +307,7 @@ function addTrees(scene, trees) {
     foliage.receiveShadow = true;
     scene.add(foliage);
 
-    trees.push({ x, z, radius: 0.5 });
+    trees.push({ x, z, radius: 0.5, trunk, foliage, width: scale * 1.05 });
   });
 
   const bushPositions = [
@@ -354,6 +322,8 @@ function addTrees(scene, trees) {
   ];
 
   bushPositions.forEach(([x, z]) => {
+    if (Math.hypot(x + 12, z - 8) < 4.6 || Math.hypot(x + 6, z - 8) < 2) return;
+    if (Math.hypot(x - 19, z - 19) < 2.3 || Math.hypot(x - 2.85, z + 5.8) < 1.7) return;
     const size = 0.6 + Math.random() * 0.5;
     const groundY = getTerrainHeight(x, z);
     const bush = new THREE.Mesh(
@@ -373,7 +343,7 @@ function addBoundaryForest(scene, trees, trunkMat, leafMat, darkLeafMat) {
   const hillMat = new THREE.MeshStandardMaterial({ color: 0x3d8b50, roughness: 0.96 });
   for (let i = 0; i < 76; i += 1) {
     const angle = (i / 76) * Math.PI * 2;
-    const radius = WORLD_LIMIT + 4 + (i % 5) * 0.9;
+    const radius = (WORLD_LIMIT + 4 + (i % 5) * 0.9) / Math.max(Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle)));
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
     const groundY = getTerrainHeight(x, z);
@@ -414,433 +384,13 @@ function addBoundaryForest(scene, trees, trunkMat, leafMat, darkLeafMat) {
     foliage.receiveShadow = true;
     scene.add(foliage);
 
-    trees.push({ x, z, radius: 1.0 });
-  }
-}
-
-function createStore(scene) {
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x8a5730, roughness: 0.92 });
-  const darkWoodMat = new THREE.MeshStandardMaterial({ color: 0x56361f, roughness: 0.96 });
-  const warmWoodMat = new THREE.MeshStandardMaterial({ color: 0xb0743f, roughness: 0.9 });
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0xb94032, roughness: 0.88 });
-  const roofStripeMat = new THREE.MeshStandardMaterial({ color: 0xf0c86b, roughness: 0.86 });
-  const counterMat = new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.9 });
-  const floorMat = new THREE.MeshStandardMaterial({ color: 0x735338, roughness: 0.94 });
-  const signMat = new THREE.MeshStandardMaterial({ color: 0x285f3a, roughness: 0.82 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0xf1d48a, roughness: 0.7 });
-  const lanternMat = new THREE.MeshStandardMaterial({ color: 0xffc95a, emissive: 0xff9e22, emissiveIntensity: 0.7, roughness: 0.45 });
-  const jarMat = new THREE.MeshStandardMaterial({ color: 0x9ee8ff, transparent: true, opacity: 0.45, roughness: 0.12, metalness: 0.1 });
-  const emeraldMat = new THREE.MeshStandardMaterial({ color: 0x17b87a, emissive: 0x065c3c, emissiveIntensity: 0.35, roughness: 0.18 });
-  const diamondMat = new THREE.MeshStandardMaterial({ color: 0xb8f4ff, emissive: 0x2b7f9a, emissiveIntensity: 0.35, roughness: 0.08 });
-
-  const store = new THREE.Group();
-
-  function addStoreBox(width, height, depth, mat, x, y, z, rotY) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), mat);
-    mesh.position.set(x, y, z);
-    mesh.rotation.y = rotY || 0;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    store.add(mesh);
-    return mesh;
-  }
-
-  function addCrystal(x, y, z, mat, scale) {
-    const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), mat);
-    crystal.position.set(x, y, z);
-    crystal.scale.set(0.75, scale, 0.75);
-    crystal.rotation.set(0.2, Math.random() * Math.PI, 0.25);
-    crystal.castShadow = true;
-    store.add(crystal);
-    return crystal;
-  }
-
-  for (let i = 0; i < 5; i += 1) {
-    addStoreBox(0.78, 0.1, 3.05, i % 2 === 0 ? floorMat : warmWoodMat, -1.55 + i * 0.78, 0.05, 0, 0);
-  }
-
-  addStoreBox(3.75, 0.16, 0.16, darkWoodMat, 0, 0.18, -1.56, 0);
-  addStoreBox(3.75, 0.16, 0.16, darkWoodMat, 0, 0.18, 1.48, 0);
-  addStoreBox(0.16, 0.16, 3.05, darkWoodMat, -1.88, 0.18, 0, 0);
-  addStoreBox(0.16, 0.16, 3.05, darkWoodMat, 1.88, 0.18, 0, 0);
-
-  for (let i = 0; i < 6; i += 1) {
-    addStoreBox(0.58, 1.95, 0.12, i % 2 === 0 ? woodMat : warmWoodMat, -1.45 + i * 0.58, 1.12, -1.45, 0);
-  }
-
-  for (const xOff of [-1.65, 1.65]) {
-    const post = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.09, 0.13, 2.45, 7),
-      darkWoodMat,
-    );
-    post.position.set(xOff, 1.25, -1.45);
-    post.castShadow = true;
-    post.receiveShadow = true;
-    store.add(post);
-  }
-
-  for (const xOff of [-1.65, 1.65]) {
-    const frontPost = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 2.05, 7), darkWoodMat);
-    frontPost.position.set(xOff, 1.08, 1.2);
-    frontPost.castShadow = true;
-    frontPost.receiveShadow = true;
-    store.add(frontPost);
-  }
-
-  const backRoof = addStoreBox(4.15, 0.12, 1.7, roofMat, 0, 2.28, -0.74, 0);
-  backRoof.rotation.x = 0.22;
-  const frontRoof = addStoreBox(4.15, 0.12, 2.0, roofMat, 0, 2.12, 0.76, 0);
-  frontRoof.rotation.x = -0.16;
-
-  for (let i = 0; i < 5; i += 1) {
-    const stripe = addStoreBox(0.28, 0.13, 2.1, i % 2 === 0 ? roofStripeMat : roofMat, -1.5 + i * 0.75, 2.08, 0.84, 0);
-    stripe.rotation.x = -0.16;
-  }
-
-  addStoreBox(4.3, 0.16, 0.16, darkWoodMat, 0, 2.03, 1.7, 0);
-
-  addStoreBox(3.3, 0.75, 0.58, counterMat, 0, 0.4, 0.75, 0);
-  addStoreBox(3.45, 0.12, 0.72, warmWoodMat, 0, 0.82, 0.75, 0);
-  for (let i = 0; i < 5; i += 1) {
-    addStoreBox(0.08, 0.42, 0.04, darkWoodMat, -1.3 + i * 0.65, 0.43, 1.05, 0);
-  }
-
-  addStoreBox(2.8, 0.12, 0.28, darkWoodMat, 0, 1.25, -1.24, 0);
-  addStoreBox(2.45, 0.1, 0.25, darkWoodMat, -0.1, 1.68, -1.23, 0);
-
-  for (let i = 0; i < 4; i += 1) {
-    const x = -1.05 + i * 0.7;
-    const jar = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.34, 10), jarMat);
-    jar.position.set(x, 1.47, -1.13);
-    jar.castShadow = true;
-    store.add(jar);
-    addCrystal(x, 1.47, -1.13, i % 2 === 0 ? emeraldMat : diamondMat, 0.85);
-  }
-
-  for (let i = 0; i < 5; i += 1) {
-    addCrystal(-1.15 + i * 0.56, 0.98 + (i % 2) * 0.03, 0.86, i % 2 === 0 ? emeraldMat : diamondMat, 0.8 + Math.random() * 0.35);
-  }
-
-  const sign = addStoreBox(1.8, 0.46, 0.08, signMat, 0, 1.86, 1.76, 0);
-  sign.rotation.x = -0.08;
-  addStoreBox(1.95, 0.08, 0.1, trimMat, 0, 2.12, 1.77, 0);
-  addStoreBox(1.95, 0.08, 0.1, trimMat, 0, 1.6, 1.77, 0);
-  addStoreBox(0.08, 0.54, 0.1, trimMat, -0.96, 1.86, 1.77, 0);
-  addStoreBox(0.08, 0.54, 0.1, trimMat, 0.96, 1.86, 1.77, 0);
-
-  addCrystal(-0.34, 1.86, 1.84, emeraldMat, 0.75);
-  addCrystal(0.34, 1.86, 1.84, diamondMat, 0.75);
-  addStoreBox(0.55, 0.08, 0.1, trimMat, 0, 1.86, 1.84, 0);
-
-  for (const xOff of [-1.55, 1.55]) {
-    const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.28, 8), lanternMat);
-    lantern.position.set(xOff, 1.62, 1.58);
-    lantern.castShadow = true;
-    store.add(lantern);
-    const hook = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.018, 6, 10), darkWoodMat);
-    hook.position.set(xOff, 1.82, 1.58);
-    hook.rotation.x = Math.PI / 2;
-    store.add(hook);
-    const light = new THREE.PointLight(0xffbf5a, 0.35, 4);
-    light.position.set(xOff, 1.55, 1.62);
-    store.add(light);
-  }
-
-  store.add(createShopkeeper());
-
-  store.scale.set(1.62, 1.62, 1.62);
-  store.position.set(storePosition.x, getTerrainHeight(storePosition.x, storePosition.z), storePosition.z);
-  scene.add(store);
-}
-
-function createProfessorPixelLab(scene) {
-  const lab = new THREE.Group();
-  const floorMat = new THREE.MeshStandardMaterial({ color: 0x4c6870, roughness: 0.88 });
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0xcfe7e2, roughness: 0.78 });
-  const darkWallMat = new THREE.MeshStandardMaterial({ color: 0x24414a, roughness: 0.82 });
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0x2a7782, roughness: 0.72 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0xffd36a, roughness: 0.55 });
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0x8bf3ff,
-    emissive: 0x145b66,
-    emissiveIntensity: 0.24,
-    transparent: true,
-    opacity: 0.48,
-    roughness: 0.16,
-    metalness: 0.05,
-  });
-  const screenMat = new THREE.MeshStandardMaterial({
-    color: 0x18313a,
-    emissive: 0x37f2a5,
-    emissiveIntensity: 0.48,
-    roughness: 0.4,
-  });
-  const wireMat = new THREE.MeshStandardMaterial({ color: 0xf05d5e, roughness: 0.56 });
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: 0xfff1a8,
-    emissive: 0xffc34d,
-    emissiveIntensity: 0.85,
-    roughness: 0.35,
-  });
-
-  function addLabBox(width, height, depth, mat, x, y, z, rotY) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), mat);
-    mesh.position.set(x, y, z);
-    mesh.rotation.y = rotY || 0;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    lab.add(mesh);
-    return mesh;
-  }
-
-  function addTube(x, z, height, mat) {
-    const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, height, 14), mat);
-    tube.position.set(x, height / 2 + 0.12, z);
-    tube.castShadow = true;
-    tube.receiveShadow = true;
-    lab.add(tube);
-    return tube;
-  }
-
-  addLabBox(5.6, 0.14, 4.6, floorMat, 0, 0.07, 0, 0);
-  addLabBox(5.15, 2.2, 0.22, wallMat, 0, 1.2, -1.8, 0);
-  addLabBox(0.22, 2.0, 3.55, wallMat, -2.55, 1.1, -0.08, 0);
-  addLabBox(0.22, 2.0, 3.55, wallMat, 2.55, 1.1, -0.08, 0);
-  addLabBox(1.4, 1.3, 0.18, darkWallMat, -1.75, 0.86, 1.62, 0);
-  addLabBox(1.4, 1.3, 0.18, darkWallMat, 1.75, 0.86, 1.62, 0);
-
-  const backRoof = addLabBox(5.9, 0.16, 2.35, roofMat, 0, 2.35, -0.78, 0);
-  backRoof.rotation.x = 0.22;
-  const frontRoof = addLabBox(5.9, 0.16, 2.35, roofMat, 0, 2.35, 0.78, 0);
-  frontRoof.rotation.x = -0.22;
-  addLabBox(5.95, 0.18, 0.22, trimMat, 0, 2.62, 0, 0);
-
-  addLabBox(5.75, 0.16, 0.18, trimMat, 0, 2.13, 1.72, 0);
-  addLabBox(5.35, 0.18, 0.24, trimMat, 0, 2.23, -1.95, 0);
-  addLabBox(0.16, 2.2, 0.16, trimMat, -2.7, 1.2, 1.75, 0);
-  addLabBox(0.16, 2.2, 0.16, trimMat, 2.7, 1.2, 1.75, 0);
-
-  addLabBox(1.05, 0.75, 0.08, glassMat, -0.85, 1.22, 1.78, 0);
-  addLabBox(1.05, 0.75, 0.08, glassMat, 0.85, 1.22, 1.78, 0);
-  addLabBox(2.0, 0.82, 0.16, screenMat, 0, 1.16, -1.68, 0);
-  addLabBox(1.55, 0.08, 0.18, trimMat, 0, 1.64, -1.58, 0);
-  addLabBox(1.55, 0.08, 0.18, trimMat, 0, 0.68, -1.58, 0);
-
-  for (let i = 0; i < 5; i += 1) {
-    addLabBox(0.18, 0.1, 0.08, glowMat, -0.72 + i * 0.36, 1.18 + (i % 2) * 0.18, -1.56, 0);
-  }
-
-  addTube(-2.05, 1.0, 1.35, glassMat);
-  addTube(2.05, 0.95, 1.15, glassMat);
-  addLabBox(0.62, 0.1, 0.62, trimMat, -2.05, 0.12, 1.0, 0);
-  addLabBox(0.62, 0.1, 0.62, trimMat, 2.05, 0.12, 0.95, 0);
-  addLabBox(0.14, 0.9, 0.14, wireMat, -1.42, 0.72, 1.22, -0.5);
-  addLabBox(0.14, 0.75, 0.14, wireMat, 1.42, 0.62, 1.18, 0.5);
-
-  const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 1.0, 8), trimMat);
-  antenna.position.set(0, 3.35, -0.1);
-  antenna.castShadow = true;
-  lab.add(antenna);
-  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 10), glowMat);
-  bulb.position.set(0, 3.9, -0.1);
-  bulb.castShadow = true;
-  lab.add(bulb);
-  const labLight = new THREE.PointLight(0x8fffe8, 0.85, 10);
-  labLight.position.set(0, 2.1, 0.4);
-  lab.add(labLight);
-
-  lab.add(createProfessorPixel());
-  lab.position.set(labPosition.x, getTerrainHeight(labPosition.x, labPosition.z), labPosition.z);
-  lab.rotation.y = -0.2;
-  scene.add(lab);
-}
-
-function createProfessorPixel() {
-  const group = new THREE.Group();
-  const skinMat = material("#c68f6b");
-  const coatMat = material("#f4f0df");
-  const pantsMat = material("#24414a");
-  const gloveMat = material("#ffd36a");
-  const hairMat = material("#26323a");
-  const eyeMat = material("#17212b");
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0x9ee8ff, transparent: true, opacity: 0.58, roughness: 0.12 });
-  const screenMat = new THREE.MeshStandardMaterial({ color: 0x18313a, emissive: 0x37f2a5, emissiveIntensity: 0.45, roughness: 0.42 });
-
-  function addPart(mesh, x, y, z, rx, ry, rz) {
-    mesh.position.set(x, y, z);
-    mesh.rotation.set(rx || 0, ry || 0, rz || 0);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    group.add(mesh);
-    return mesh;
-  }
-
-  addPart(new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.62, 10), pantsMat), -0.14, 0.34, 0, 0.04, 0, 0);
-  addPart(new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.62, 10), pantsMat), 0.14, 0.34, 0, -0.04, 0, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12, 0.42), pantsMat), -0.14, 0.05, 0.08, 0, 0.08, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12, 0.42), pantsMat), 0.14, 0.05, 0.08, 0, -0.08, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.78, 0.34), coatMat), 0, 0.96, 0, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.7, 0.04), screenMat), 0, 0.96, 0.2, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.52, 10), coatMat), -0.42, 1.02, 0.04, 0.2, 0.1, 0.45);
-  addPart(new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.52, 10), coatMat), 0.42, 1.02, 0.04, 0.2, -0.1, -0.45);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), gloveMat), -0.55, 0.84, 0.18, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), gloveMat), 0.55, 0.84, 0.18, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.27, 24, 16), skinMat), 0, 1.55, 0.03, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.25, 14, 10), hairMat), 0, 1.68, -0.03, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), eyeMat), -0.1, 1.58, 0.27, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), eyeMat), 0.1, 1.58, 0.27, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.018, 7, 18), glassMat), -0.1, 1.58, 0.29, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.018, 7, 18), glassMat), 0.1, 1.58, 0.29, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.025, 0.025), eyeMat), 0, 1.58, 0.3, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.28, 0.08), screenMat), 0, 0.9, 0.48, -0.15, 0, 0);
-
-  group.scale.setScalar(0.82);
-  group.position.set(0, 0.02, 2.1);
-  group.rotation.y = 0;
-  return group;
-}
-
-function createShopkeeper() {
-  const group = new THREE.Group();
-  const skinMat = material("#f0c7a2");
-  const shirtMat = material("#d9603b");
-  const sleeveMat = material("#f0b66f");
-  const apronMat = new THREE.MeshStandardMaterial({ color: 0x2f6f55, roughness: 0.82 });
-  const apronTrimMat = new THREE.MeshStandardMaterial({ color: 0xf1d48a, roughness: 0.76 });
-  const pantsMat = material("#33485f");
-  const bootMat = material("#2a1d17");
-  const hatMat = material("#2a6b3c");
-  const hairMat = material("#3a2418");
-  const eyeMat = material("#17212b");
-  const blushMat = material("#d98278");
-
-  function addPart(mesh, x, y, z, rx, ry, rz) {
-    mesh.position.set(x, y, z);
-    mesh.rotation.set(rx || 0, ry || 0, rz || 0);
-    group.add(mesh);
-    return mesh;
-  }
-
-  addPart(new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.17, 0.72, 10), pantsMat), -0.18, 0.43, 0, 0.08, 0, 0);
-  addPart(new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.17, 0.72, 10), pantsMat), 0.18, 0.43, 0, -0.04, 0, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.5), bootMat), -0.18, 0.08, 0.08, 0, 0.08, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.5), bootMat), 0.18, 0.08, 0.08, 0, -0.08, 0);
-
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.82, 0.36), shirtMat), 0, 1.08, 0, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.72, 0.04), apronMat), 0, 1.03, 0.2, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.06, 0.05), apronTrimMat), 0, 1.39, 0.23, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.06, 0.05), apronTrimMat), -0.18, 1.2, 0.23, 0, 0, 0.52);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.06, 0.05), apronTrimMat), 0.18, 1.2, 0.23, 0, 0, -0.52);
-
-  addPart(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.58, 10), sleeveMat), -0.45, 1.15, 0.08, 0.25, 0.1, 0.45);
-  addPart(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.58, 10), sleeveMat), 0.45, 1.15, 0.08, 0.25, -0.1, -0.45);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 8), skinMat), -0.62, 0.96, 0.22, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 8), skinMat), 0.62, 0.96, 0.22, 0, 0, 0);
-
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.3, 24, 16), skinMat), 0, 1.73, 0.03, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.31, 16, 12), hairMat), 0, 1.81, -0.03, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), eyeMat), -0.1, 1.79, 0.29, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), eyeMat), 0.1, 1.79, 0.29, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), skinMat), 0, 1.72, 0.33, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 6), blushMat), -0.18, 1.69, 0.27, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 6), blushMat), 0.18, 1.69, 0.27, 0, 0, 0);
-
-  const mustacheLeft = addPart(new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.035, 0.035), hairMat), -0.06, 1.65, 0.32, 0, 0, 0.18);
-  const mustacheRight = addPart(new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.035, 0.035), hairMat), 0.06, 1.65, 0.32, 0, 0, -0.18);
-  mustacheLeft.castShadow = true;
-  mustacheRight.castShadow = true;
-
-  const hatBrim = addPart(new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.43, 0.08, 18), hatMat), 0, 1.96, 0.02, 0, 0, 0);
-  hatBrim.scale.z = 0.82;
-  addPart(new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.28, 12), hatMat), 0, 2.1, -0.02, 0, 0, 0);
-  addPart(new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.05, 0.04), apronTrimMat), 0, 2.02, 0.27, 0, 0, 0);
-
-  group.scale.setScalar(0.58);
-  group.position.set(0, 0.02, -0.62);
-  group.traverse((child) => {
-    child.castShadow = true;
-    child.receiveShadow = true;
-  });
-  return group;
-}
-
-function createPath(scene) {
-  const pathMats = [
-    new THREE.MeshStandardMaterial({ color: 0x9c835c, roughness: 0.98 }),
-    new THREE.MeshStandardMaterial({ color: 0x7f6b4a, roughness: 0.98 }),
-    new THREE.MeshStandardMaterial({ color: 0xb19366, roughness: 0.98 }),
-  ];
-  const pebbleMat = new THREE.MeshStandardMaterial({ color: 0x6c6254, roughness: 0.96 });
-  const edgeGrassMat = new THREE.MeshStandardMaterial({ color: 0x3f8c52, roughness: 0.9 });
-  const curve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(4.5, 0, -3.2),
-    new THREE.Vector3(9.5, 0, -8.1),
-    new THREE.Vector3(14.7, 0, -12.8),
-    new THREE.Vector3(19.5, 0, -19.8),
-    new THREE.Vector3(storePosition.x, 0, storePosition.z),
-  ]);
-
-  for (let i = 0; i < 30; i += 1) {
-    const t = i / 29;
-    const point = curve.getPoint(t);
-    const tangent = curve.getTangent(t);
-    const angle = Math.atan2(tangent.x, tangent.z);
-    const side = i % 2 === 0 ? -1 : 1;
-    const offset = side * (0.15 + Math.random() * 0.35);
-    const width = 1.05 + Math.random() * 0.45;
-    const depth = 0.72 + Math.random() * 0.38;
-    const stone = new THREE.Mesh(new THREE.CircleGeometry(0.5, 9), pathMats[i % pathMats.length]);
-    const stoneX = point.x + Math.cos(angle) * offset;
-    const stoneZ = point.z - Math.sin(angle) * offset;
-    stone.rotation.x = -Math.PI / 2;
-    stone.rotation.z = angle + (Math.random() - 0.5) * 0.4;
-    stone.scale.set(width, depth, 1);
-    stone.position.set(
-      stoneX,
-      getTerrainHeight(stoneX, stoneZ) + 0.018 + i * 0.0005,
-      stoneZ,
-    );
-    stone.receiveShadow = true;
-    scene.add(stone);
-
-    if (i % 3 === 0) {
-      for (let p = 0; p < 2; p += 1) {
-        const pebbleSide = p === 0 ? -1 : 1;
-        const pebble = new THREE.Mesh(new THREE.DodecahedronGeometry(0.08 + Math.random() * 0.05), pebbleMat);
-        const pebbleX = point.x + Math.cos(angle + Math.PI / 2) * pebbleSide * (0.85 + Math.random() * 0.3);
-        const pebbleZ = point.z - Math.sin(angle + Math.PI / 2) * pebbleSide * (0.85 + Math.random() * 0.3);
-        pebble.position.set(
-          pebbleX,
-          getTerrainHeight(pebbleX, pebbleZ) + 0.06,
-          pebbleZ,
-        );
-        pebble.rotation.set(Math.random() * 4, Math.random() * 4, Math.random() * 4);
-        pebble.castShadow = true;
-        pebble.receiveShadow = true;
-        scene.add(pebble);
-      }
-    }
-
-    if (i % 4 === 1) {
-      const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.35, 5), edgeGrassMat);
-      const tuftX = point.x + Math.cos(angle + Math.PI / 2) * side * (0.95 + Math.random() * 0.35);
-      const tuftZ = point.z - Math.sin(angle + Math.PI / 2) * side * (0.95 + Math.random() * 0.35);
-      tuft.position.set(
-        tuftX,
-        getTerrainHeight(tuftX, tuftZ) + 0.16,
-        tuftZ,
-      );
-      tuft.rotation.y = Math.random() * Math.PI;
-      tuft.castShadow = true;
-      scene.add(tuft);
-    }
+    trees.push({ x, z, radius: 1.0, trunk, foliage, width: scale * 1.05 });
   }
 }
 
 function createPond(scene) {
   const waterMat = new THREE.MeshStandardMaterial({
-    color: 0x4a9ebb,
+    color: 0x23afd5,
     transparent: true,
     opacity: 0.5,
     roughness: 0.1,
@@ -848,7 +398,7 @@ function createPond(scene) {
   });
   const pond = new THREE.Mesh(new THREE.CircleGeometry(4, 24), waterMat);
   pond.rotation.x = -Math.PI / 2;
-  pond.position.set(-12, getTerrainHeight(-12, 8) + 0.03, 8);
+  pond.position.set(-12, getTerrainHeight(-12, 8) + 0.075, 8);
   pond.receiveShadow = true;
   scene.add(pond);
 
@@ -1223,309 +773,180 @@ function updatePixelPet(delta) {
   g.pixelPet.rotation.y += delta * 1.8;
 }
 
-function createAvatar() {
-  var root = new THREE.Group();
-  var visual = new THREE.Group();
+function createAvatar(state = characterState) {
+  const root = new THREE.Group();
+  const visual = new THREE.Group();
+  const head = new THREE.Group();
+  const skin = toonMat(colorLookup[state.skin]);
+  const shirt = toonMat(colorLookup[state.shirtColor]);
+  const pants = toonMat(colorLookup[state.pantsColor]);
+  const hair = toonMat(colorLookup[state.hairColor]);
+  const eyes = toonMat(colorLookup[state.eyes]);
+  const accent = toonMat(colorLookup[state.badgeColor]);
+  const ink = toonMat('#232337');
+  const cream = toonMat('#fff2d6');
+  const leather = toonMat('#824633');
+  const gold = toonMat('#ffbb38');
   root.userData.visual = visual;
-  root.userData.leftArm = null;
-  root.userData.rightArm = null;
-  root.userData.leftLeg = null;
-  root.userData.rightLeg = null;
+  root.userData.head = head;
   root.add(visual);
+  visual.add(head);
+  head.position.y = 1.65;
 
-  visual.add(createFallbackAvatarVisual());
-  bindFallbackParts(root, visual);
+  // A soft square silhouette keeps the face and the backpack readable at game scale.
+  const rounded = new THREE.SphereGeometry(1, 28, 20);
+  const position = rounded.attributes.position;
+  const soften = (v) => Math.sign(v) * Math.pow(Math.abs(v), 0.72);
+  for (let i = 0; i < position.count; i += 1) {
+    position.setXYZ(i, soften(position.getX(i)), soften(position.getY(i)), soften(position.getZ(i)));
+  }
+  rounded.computeVertexNormals();
 
+  function cushion(parent, mat, x, y, z, width, height, depth, tilt = 0) {
+    const mesh = new THREE.Mesh(rounded, mat);
+    mesh.position.set(x, y, z);
+    mesh.scale.set(width, height, depth);
+    mesh.rotation.z = tilt;
+    parent.add(mesh);
+    return mesh;
+  }
+
+  function stroke(parent, mat, points, thickness) {
+    const path = new THREE.CatmullRomCurve3(points.map(([x, y, z]) => new THREE.Vector3(x, y, z)));
+    parent.add(new THREE.Mesh(new THREE.TubeGeometry(path, 12, thickness, 6, false), mat));
+  }
+
+  cushion(head, skin, 0, 0, 0, 0.39, 0.36, 0.335);
+  const blush = toonMat('#ef937c');
+  const glint = toonMat('#fffdf1');
+  const pupils = new THREE.Group();
+  root.userData.pupils = pupils;
+  head.add(pupils);
+  const focused = state.face === 'face-focus';
+  for (const side of [-1, 1]) {
+    const x = side * 0.147;
+    head.add(ellipsoid(0.074, skin, side * 0.386, -0.035, 0, 0.78, 1.13, 0.72));
+    const cheek = ellipsoid(0.043, blush, side * 0.243, -0.088, 0.297, 1.12, 0.48, 0.24);
+    cheek.rotation.y = side * 0.42;
+    head.add(cheek);
+    if (state.face === 'face-calm') {
+      stroke(head, ink, [[x - 0.054, 0, 0.329], [x, 0.021, 0.336], [x + 0.054, 0, 0.329]], 0.012);
+    } else {
+      pupils.add(ellipsoid(0.065, ink, x, 0, 0.328, 0.82, 1.27, 0.36));
+      pupils.add(ellipsoid(0.053, eyes, x, -0.007, 0.34, 0.81, 1.2, 0.34));
+      pupils.add(sphere(0.022, glint, x - 0.014, 0.031, 0.353));
+      pupils.add(sphere(0.009, glint, x + 0.02, -0.035, 0.355));
+    }
+    cushion(head, hair, x, 0.116, 0.322, 0.058, 0.013, 0.013, side * (focused ? 0.32 : -0.09));
+  }
+  if (state.face === 'face-apoc') {
+    cushion(head, ink, 0, -0.175, 0.292, 0.312, 0.118, 0.094);
+    for (const x of [-0.06, 0, 0.06]) {
+      cushion(head, accent, x, -0.17, 0.385, 0.013, 0.052, 0.009);
+    }
+  } else {
+    head.add(ellipsoid(0.03, skin, 0, -0.065, 0.334, 1, 0.74, 0.8));
+    stroke(head, ink, [[-0.084, -0.132, 0.328], [0, focused ? -0.144 : -0.175, 0.32], [0.084, -0.132, 0.328]], 0.012);
+  }
+
+  const style = state.hair;
+  cushion(head, hair, 0, 0.196, -0.072, 0.422, 0.253, 0.36);
+  cushion(head, hair, 0, 0.025, -0.212, 0.402, 0.32, 0.195);
+  for (const side of [-1, 1]) {
+    cushion(head, hair, side * 0.354, 0.139, 0.106, 0.069, 0.17, 0.12, -side * 0.15);
+  }
+  if (style === 'hair-curly') {
+    for (let i = 0; i < 12; i += 1) {
+      const t = i * Math.PI / 6;
+      head.add(sphere(0.131, hair, 0.323 * Math.sin(t), 0.275 + 0.033 * (i % 2), 0.27 * Math.cos(t)));
+    }
+  } else if (style === 'hair-long') {
+    for (let i = -2; i <= 2; i += 1) {
+      cushion(head, hair, i * 0.15, -0.15, -0.27, 0.115, 0.49 - 0.042 * Math.abs(i), 0.142, i * 0.048);
+    }
+    cushion(head, hair, -0.16, 0.28, 0.244, 0.22, 0.103, 0.122, 0.51);
+    cushion(head, hair, 0.16, 0.28, 0.244, 0.22, 0.103, 0.122, -0.51);
+  } else if (style === 'hair-short') {
+    for (let i = -2; i <= 2; i += 1) {
+      cushion(head, hair, i * 0.129, 0.3 - i * i * 0.018, 0.236, 0.092, 0.11, 0.1, -0.44);
+    }
+  } else {
+    cushion(head, hair, -0.086, 0.295, 0.265, 0.314, 0.13, 0.142, 0.31);
+    cushion(head, hair, 0.238, 0.276, 0.233, 0.152, 0.118, 0.128, -0.66);
+    cushion(head, hair, 0.08, 0.424, 0.077, 0.14, 0.061, 0.103, 0.42);
+  }
+
+  cushion(visual, pants, 0, 0.627, 0, 0.302, 0.125, 0.19);
+  cushion(visual, shirt, 0, 0.97, 0, 0.336, 0.364, 0.221);
+  cushion(visual, cream, 0, 0.691, 0, 0.332, 0.044, 0.22);
+  cushion(visual, accent, 0, 1.31, 0, 0.327, 0.105, 0.278);
+  cushion(visual, accent, -0.134, 1.185, 0.224, 0.071, 0.16, 0.041, -0.26);
+  cushion(visual, leather, 0, 0.974, -0.25, 0.305, 0.31, 0.16);
+  cushion(visual, accent, 0, 0.927, -0.37, 0.244, 0.184, 0.091);
+  cushion(visual, leather, 0, 1.108, -0.362, 0.27, 0.124, 0.094);
+  cushion(visual, gold, 0, 1.041, -0.461, 0.054, 0.057, 0.012, Math.PI / 4);
+  cushion(visual, cream, 0.091, 1.021, 0.221, 0.085, 0.085, 0.02, Math.PI / 4);
+  cushion(visual, accent, 0.091, 1.021, 0.244, 0.055, 0.055, 0.015, Math.PI / 4);
+  for (const side of [-1, 1]) {
+    const prefix = side < 0 ? 'left' : 'right';
+    cushion(visual, leather, side * 0.234, 1.097, 0.164, 0.042, 0.195, 0.035, -side * 0.138);
+    const arm = new THREE.Group();
+    arm.position.set(side * 0.363, 1.215, 0);
+    arm.rotation.z = side * 0.153;
+    cushion(arm, shirt, 0, -0.151, 0, 0.115, 0.234, 0.131);
+    cushion(arm, cream, 0, -0.323, 0, 0.116, 0.049, 0.134);
+    cushion(arm, skin, 0, -0.44, 0.018, 0.106, 0.12, 0.111);
+    arm.add(sphere(0.052, skin, -side * 0.072, -0.421, 0.084));
+    const leg = new THREE.Group();
+    leg.position.set(side * 0.158, 0.623, 0);
+    cushion(leg, pants, 0, -0.186, 0, 0.144, 0.234, 0.16);
+    cushion(leg, ink, 0, -0.466, 0.044, 0.151, 0.139, 0.215);
+    cushion(leg, cream, 0, -0.573, 0.044, 0.154, 0.05, 0.22);
+    cushion(leg, accent, 0, -0.39, 0.023, 0.151, 0.036, 0.168);
+    visual.add(arm, leg);
+    root.userData[prefix + 'Arm'] = arm;
+    root.userData[prefix + 'Leg'] = leg;
+  }
+  visual.traverse((part) => {
+    if (part.isMesh) part.castShadow = true;
+  });
   return root;
 }
 
-function createFallbackAvatarVisual() {
-  var group = new THREE.Group();
-  var skinMat = toonMat(colorLookup[characterState.skin] || '#b97455');
-  var shirtMat = toonMat(colorLookup[characterState.shirtColor] || '#1e88e5');
-  var pantsMat = toonMat(colorLookup[characterState.pantsColor] || '#43a047');
-  var hairMat = toonMat(colorLookup[characterState.hairColor] || '#4b2d1c');
-  var eyeMat = toonMat(colorLookup[characterState.eyes] || '#17212b');
-  var mouthMat = toonMat('#7d2b36');
-  var badgeMat = toonMat(colorLookup[characterState.badgeColor] || '#fb8c00');
-  var shoeMat = toonMat('#1a1f29');
-
-  var trimMat = toonMat('#f7f0d6');
-  var shadowMat = toonMat('#222833');
-
-  var leftArm = createStylizedArm(shirtMat, skinMat, trimMat, -0.43, 1.34, 0, -1);
-  var rightArm = createStylizedArm(shirtMat, skinMat, trimMat, 0.43, 1.34, 0, 1);
-  var leftLeg = createStylizedLeg(pantsMat, shoeMat, -0.18, 0.87, 0);
-  var rightLeg = createStylizedLeg(pantsMat, shoeMat, 0.18, 0.87, 0);
-  leftArm.rotation.z = -0.16;
-  rightArm.rotation.z = 0.16;
-  group.userData.leftArm = leftArm;
-  group.userData.rightArm = rightArm;
-  group.userData.leftLeg = leftLeg;
-  group.userData.rightLeg = rightLeg;
-  group.add(leftArm);
-  group.add(rightArm);
-  group.add(leftLeg);
-  group.add(rightLeg);
-  addStylizedBody(group, shirtMat, pantsMat, trimMat, shadowMat, badgeMat);
-  group.add(limb(0.085, 0.24, skinMat, 0, 1.48, 0));
-  group.add(ellipsoid(0.28, skinMat, 0, 1.71, 0.02, 0.9, 1.05, 0.86));
-  group.add(ellipsoid(0.055, skinMat, -0.25, 1.69, 0, 0.65, 1, 0.45));
-  group.add(ellipsoid(0.055, skinMat, 0.25, 1.69, 0, 0.65, 1, 0.45));
-  addFallbackHair(group, hairMat);
-  addFallbackFace(group, skinMat, eyeMat, mouthMat);
-  addFallbackBadge(group, badgeMat, trimMat);
-  group.traverse(function (child) {
-    if (child.isMesh) {
-      child.castShadow = true;
-      child.receiveShadow = true;
-    }
+function disposeAvatar(root) {
+  const geometries = new Set();
+  const materials = new Set();
+  root.traverse((part) => {
+    if (!part.isMesh) return;
+    geometries.add(part.geometry);
+    materials.add(part.material);
   });
-  return group;
+  geometries.forEach((geometry) => geometry.dispose());
+  materials.forEach((mat) => mat.dispose());
 }
-
-function addStylizedBody(group, shirtMat, pantsMat, trimMat, shadowMat, badgeMat) {
-  var torso = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.35, 0.66, 18), shirtMat);
-  torso.position.set(0, 1.08, 0);
-  torso.scale.z = 0.72;
-  group.add(torso);
-
-  var chest = ellipsoid(0.24, shirtMat, 0, 1.15, 0.22, 1.18, 1.35, 0.22);
-  chest.rotation.x = -0.08;
-  group.add(chest);
-  group.add(ellipsoid(0.14, shirtMat, -0.28, 1.36, 0, 1.05, 0.78, 0.9));
-  group.add(ellipsoid(0.14, shirtMat, 0.28, 1.36, 0, 1.05, 0.78, 0.9));
-  group.add(ellipsoid(0.22, shirtMat, 0, 1.38, 0.01, 1.35, 0.38, 0.72));
-  group.add(box(0.56, 0.055, 0.31, trimMat, 0, 1.39, 0.03));
-  group.add(box(0.55, 0.07, 0.33, trimMat, 0, 0.76, 0.01));
-
-  var collarLeft = box(0.18, 0.05, 0.035, trimMat, -0.08, 1.4, 0.19);
-  var collarRight = box(0.18, 0.05, 0.035, trimMat, 0.08, 1.4, 0.19);
-  collarLeft.rotation.z = -0.45;
-  collarRight.rotation.z = 0.45;
-  group.add(collarLeft);
-  group.add(collarRight);
-
-  var shorts = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.28, 0.2, 18), pantsMat);
-  shorts.position.set(0, 0.68, 0);
-  shorts.scale.z = 0.74;
-  group.add(shorts);
-  group.add(box(0.42, 0.035, 0.035, shadowMat, 0, 0.74, 0.21));
-
-  var pack = ellipsoid(0.2, badgeMat, 0, 1.08, -0.26, 1.15, 1.35, 0.48);
-  group.add(pack);
-  var strapLeft = box(0.055, 0.58, 0.035, shadowMat, -0.16, 1.14, -0.23);
-  var strapRight = box(0.055, 0.58, 0.035, shadowMat, 0.16, 1.14, -0.23);
-  strapLeft.rotation.z = 0.16;
-  strapRight.rotation.z = -0.16;
-  group.add(strapLeft);
-  group.add(strapRight);
-  group.add(box(0.18, 0.035, 0.03, trimMat, 0, 1.22, -0.37));
-}
-
-function createStylizedArm(shirtMat, skinMat, trimMat, x, y, z, side) {
-  var grp = new THREE.Group();
-  grp.position.set(x, y, z);
-
-  var shoulder = ellipsoid(0.115, shirtMat, 0, -0.02, 0, 1.08, 0.82, 0.96);
-  grp.add(shoulder);
-
-  var sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.09, 0.32, 18), shirtMat);
-  sleeve.position.y = -0.16;
-  grp.add(sleeve);
-
-  var cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.045, 18), trimMat);
-  cuff.position.y = -0.32;
-  grp.add(cuff);
-
-  var forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.065, 0.3, 18), skinMat);
-  forearm.position.y = -0.48;
-  forearm.rotation.z = side * 0.08;
-  grp.add(forearm);
-
-  grp.add(ellipsoid(0.055, skinMat, side * 0.01, -0.36, 0.01, 0.9, 0.7, 0.9));
-  var hand = ellipsoid(0.09, skinMat, side * 0.015, -0.66, 0.02, 0.9, 0.75, 1.05);
-  grp.add(hand);
-  return grp;
-}
-
-function createStylizedLeg(pantsMat, shoeMat, x, y, z) {
-  var grp = new THREE.Group();
-  grp.position.set(x, y, z);
-
-  var thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.115, 0.36, 18), pantsMat);
-  thigh.position.y = -0.18;
-  grp.add(thigh);
-
-  var knee = ellipsoid(0.08, pantsMat, 0, -0.38, 0.02, 0.95, 0.58, 0.9);
-  grp.add(knee);
-
-  var shin = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.095, 0.34, 18), pantsMat);
-  shin.position.y = -0.55;
-  grp.add(shin);
-
-  var shoe = ellipsoid(0.16, shoeMat, 0, -0.79, 0.1, 0.9, 0.42, 1.55);
-  shoe.rotation.x = -0.05;
-  grp.add(shoe);
-  grp.add(ellipsoid(0.08, shoeMat, 0, -0.77, 0.29, 1.15, 0.38, 0.85));
-  return grp;
-}
-
-function addFallbackHair(group, hairMat) {
-  group.add(ellipsoid(0.3, hairMat, 0, 1.81, -0.03, 0.95, 0.72, 0.88));
-  group.add(ellipsoid(0.18, hairMat, 0, 1.84, 0.13, 1.45, 0.42, 0.5));
-
-  if (characterState.hair === 'hair-short') {
-    group.add(ellipsoid(0.12, hairMat, 0, 1.86, 0.1, 1.85, 0.48, 0.9));
-    group.add(ellipsoid(0.08, hairMat, -0.18, 1.77, 0.12, 0.65, 1.2, 0.6));
-    group.add(ellipsoid(0.08, hairMat, 0.18, 1.77, 0.12, 0.65, 1.2, 0.6));
-    group.add(ellipsoid(0.06, hairMat, 0.02, 1.9, 0.21, 0.8, 0.55, 0.7));
-    return;
-  }
-
-  if (characterState.hair === 'hair-curly') {
-    var curls = [
-      [-0.2, 1.86, 0.08], [0, 1.92, 0.12], [0.2, 1.86, 0.08],
-      [-0.17, 1.76, 0.21], [0, 1.77, 0.23], [0.17, 1.76, 0.21],
-      [-0.22, 1.69, 0.04], [0.22, 1.69, 0.04],
-    ];
-    curls.forEach(function (pos) {
-      group.add(ellipsoid(0.085, hairMat, pos[0], pos[1], pos[2], 1.05, 0.95, 0.9));
-    });
-    return;
-  }
-
-  if (characterState.hair === 'hair-long') {
-    group.add(ellipsoid(0.22, hairMat, 0, 1.61, -0.2, 1.1, 1.75, 0.42));
-    group.add(ellipsoid(0.12, hairMat, -0.25, 1.65, 0.02, 0.75, 1.7, 0.7));
-    group.add(ellipsoid(0.12, hairMat, 0.25, 1.65, 0.02, 0.75, 1.7, 0.7));
-    group.add(ellipsoid(0.08, hairMat, -0.14, 1.83, 0.17, 0.95, 0.6, 0.7));
-    group.add(ellipsoid(0.08, hairMat, 0.14, 1.83, 0.17, 0.95, 0.6, 0.7));
-    return;
-  }
-
-  var wave = ellipsoid(0.11, hairMat, -0.06, 1.9, 0.12, 1.8, 0.48, 0.82);
-  wave.rotation.z = -0.12;
-  group.add(wave);
-  group.add(ellipsoid(0.11, hairMat, 0.19, 1.79, 0.09, 0.85, 1.2, 0.7));
-  group.add(ellipsoid(0.065, hairMat, -0.18, 1.78, 0.12, 0.8, 1.1, 0.65));
-}
-
-function addFallbackFace(group, skinMat, eyeMat, mouthMat) {
-  var blushMat = toonMat('#ec8d83');
-  var shineMat = toonMat('#fffaf2');
-  var maskLightMat = toonMat('#f4f7fb');
-
-  group.add(ellipsoid(0.032, skinMat, 0, 1.66, 0.28, 0.75, 0.9, 1.15));
-  group.add(ellipsoid(0.024, blushMat, -0.15, 1.64, 0.265, 1.35, 0.55, 0.28));
-  group.add(ellipsoid(0.024, blushMat, 0.15, 1.64, 0.265, 1.35, 0.55, 0.28));
-
-  if (characterState.face === 'face-apoc') {
-    group.add(ellipsoid(0.035, eyeMat, -0.1, 1.71, 0.25, 0.8, 1.05, 0.55));
-    group.add(ellipsoid(0.035, eyeMat, 0.1, 1.71, 0.25, 0.8, 1.05, 0.55));
-    group.add(box(0.32, 0.12, 0.035, maskLightMat, 0, 1.64, 0.3));
-    group.add(box(0.09, 0.035, 0.04, skinMat, -0.08, 1.65, 0.32));
-    group.add(box(0.09, 0.035, 0.04, skinMat, 0.08, 1.65, 0.32));
-    return;
-  }
-
-  if (characterState.face === 'face-calm') {
-    group.add(box(0.2, 0.025, 0.025, eyeMat, -0.1, 1.71, 0.27));
-    group.add(box(0.2, 0.025, 0.025, eyeMat, 0.1, 1.71, 0.27));
-    group.add(box(0.16, 0.022, 0.025, mouthMat, 0, 1.59, 0.28));
-    return;
-  }
-
-  group.add(ellipsoid(0.035, eyeMat, -0.1, 1.71, 0.25, 0.8, 1.05, 0.55));
-  group.add(ellipsoid(0.035, eyeMat, 0.1, 1.71, 0.25, 0.8, 1.05, 0.55));
-  group.add(ellipsoid(0.011, shineMat, -0.09, 1.725, 0.275, 0.9, 0.9, 0.4));
-  group.add(ellipsoid(0.011, shineMat, 0.11, 1.725, 0.275, 0.9, 0.9, 0.4));
-  group.add(ellipsoid(0.026, eyeMat, -0.1, 1.765, 0.235, 1.35, 0.32, 0.26));
-  group.add(ellipsoid(0.026, eyeMat, 0.1, 1.765, 0.235, 1.35, 0.32, 0.26));
-
-  if (characterState.face === 'face-focus') {
-    group.add(box(0.22, 0.025, 0.025, mouthMat, 0, 1.59, 0.28));
-    group.add(ellipsoid(0.035, eyeMat, -0.15, 1.76, 0.24, 1.1, 0.45, 0.35));
-    group.add(ellipsoid(0.035, eyeMat, 0.15, 1.76, 0.24, 1.1, 0.45, 0.35));
-    return;
-  }
-
-  group.add(ellipsoid(0.018, mouthMat, -0.055, 1.6, 0.252, 1.15, 0.48, 0.24));
-  group.add(ellipsoid(0.018, mouthMat, 0, 1.58, 0.258, 1.25, 0.48, 0.22));
-  group.add(ellipsoid(0.018, mouthMat, 0.055, 1.6, 0.252, 1.15, 0.48, 0.24));
-}
-
-function addFallbackBadge(group, badgeMat, trimMat) {
-  var badge = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.018, 24), badgeMat);
-  badge.position.set(0.17, 1.16, 0.25);
-  badge.rotation.x = Math.PI / 2;
-  group.add(badge);
-
-  var shine = box(0.055, 0.015, 0.016, trimMat, 0.15, 1.19, 0.27);
-  shine.rotation.z = -0.55;
-  group.add(shine);
-  group.add(ellipsoid(0.018, trimMat, 0.19, 1.14, 0.27, 0.9, 0.9, 0.32));
-}
-
-function bindFallbackParts(root, visual) {
-  var fallback = visual.children[0];
-  if (!fallback) return;
-  root.userData.leftArm = fallback.userData.leftArm;
-  root.userData.rightArm = fallback.userData.rightArm;
-  root.userData.leftLeg = fallback.userData.leftLeg;
-  root.userData.rightLeg = fallback.userData.rightLeg;
-  setFallbackPartBase(root.userData.leftArm);
-  setFallbackPartBase(root.userData.rightArm);
-  setFallbackPartBase(root.userData.leftLeg);
-  setFallbackPartBase(root.userData.rightLeg);
-}
-
-function setFallbackPartBase(part) {
-  if (!part) return;
-  part.userData.baseRotation = part.rotation.clone();
-}
-
-var LEG_SWING = 0.22;
-var ARM_SWING = 0.28;
 
 function animateAvatar(hadInput, delta) {
-  const ud = g.avatar.userData;
-  const visual = ud.visual || g.avatar;
-  const t = g.clock.elapsedTime * 10;
-  const settle = Math.min(delta * 8, 1);
-
-  if (hadInput) {
-    const swing = Math.sin(t);
-    applyBoneSwing(ud.leftArm, swing * ARM_SWING);
-    applyBoneSwing(ud.rightArm, -swing * ARM_SWING);
-    applyBoneSwing(ud.leftLeg, -swing * LEG_SWING);
-    applyBoneSwing(ud.rightLeg, swing * LEG_SWING);
-    visual.position.y = Math.abs(Math.sin(t)) * 0.04;
-  } else {
-    resetBoneSwing(ud.leftArm, settle);
-    resetBoneSwing(ud.rightArm, settle);
-    resetBoneSwing(ud.leftLeg, settle);
-    resetBoneSwing(ud.rightLeg, settle);
-    visual.position.y += (0 - visual.position.y) * settle;
-  }
-}
-
-function applyBoneSwing(bone, amount) {
-  if (!bone || !bone.userData.baseRotation) return;
-  bone.rotation.x = bone.userData.baseRotation.x + amount;
-}
-
-function resetBoneSwing(bone, settle) {
-  if (!bone || !bone.userData.baseRotation) return;
-  bone.rotation.x += (bone.userData.baseRotation.x - bone.rotation.x) * settle;
+  const parts = g.avatar.userData;
+  const time = g.clock.elapsedTime;
+  const stride = hadInput ? Math.sin(time * 12) : 0;
+  const ease = Math.min(delta * 14, 1);
+  parts.leftArm.rotation.x += (stride * 0.48 - parts.leftArm.rotation.x) * ease;
+  parts.rightArm.rotation.x += (-stride * 0.48 - parts.rightArm.rotation.x) * ease;
+  parts.leftLeg.rotation.x += (-stride * 0.54 - parts.leftLeg.rotation.x) * ease;
+  parts.rightLeg.rotation.x += (stride * 0.54 - parts.rightLeg.rotation.x) * ease;
+  parts.visual.position.y = hadInput ? Math.abs(stride) * 0.068 : Math.sin(time * 2.8) * 0.012;
+  parts.visual.rotation.z = stride * 0.045;
+  parts.head.rotation.z = -stride * 0.062;
+  parts.head.rotation.y = hadInput ? 0 : Math.sin(time * 1.7) * 0.094;
+  parts.pupils.scale.y = Math.abs(time % 4 - 2) < 0.075 ? 0.1 : 1;
 }
 
 function applyWorldMood() {
   const mood = backgroundLookup[characterState.background] || backgroundLookup["background-sunny"];
   g.scene.background = new THREE.Color(mood.sky);
-  g.scene.fog = new THREE.Fog(mood.fog, 34, 92);
-  g.ground.material.color.setHex(mood.ground);
-  g.sunLight.intensity = characterState.background === "background-night" ? 0.35 : 1.1;
+  g.scene.fog = new THREE.Fog(mood.fog, 36, 119);
+  g.ground.material.color.setHex(characterState.background === 'background-night' ? 0x658495 : 0xffffff);
+  g.sunLight.intensity = characterState.background === 'background-night' ? 0.35 : 0.95;
 }
 
 function collidesWithTrees(position, trees) {
@@ -1552,155 +973,67 @@ function collidesWithLab(position) {
 }
 
 function ensureCollectibleClusters() {
-  if (g.collectibleClusters.length > 0) return;
-
-  for (let index = 0; index < 6; index += 1) {
-    spawnCollectibleCluster("emerald");
+  if (!g.collectibleClusters.length) {
+    for (const stop of TRAIL_STOPS) g.collectibleClusters.push(stop.cluster);
+    spawnCollectibleCluster('emerald', { x: 2.85, z: -5.8 });
+    spawnCollectibleCluster('diamond', { x: -3.1, z: -4.4 });
+    for (let i = 0; i < 7; i += 1) {
+      spawnCollectibleCluster(i % 2 ? 'diamond' : 'emerald');
+    }
   }
-  for (let index = 0; index < 5; index += 1) {
-    spawnCollectibleCluster("diamond");
-  }
+  refreshTrail();
 }
 
-function spawnCollectibleCluster(kind) {
-  const position = findOpenSpawnPoint();
-  const cluster = createGemCluster(kind, kind === "diamond" ? 3 : 4);
+function spawnCollectibleCluster(kind, position = findOpenSpawnPoint()) {
+  const cluster = createGemCluster(kind);
   cluster.position.set(position.x, getTerrainHeight(position.x, position.z), position.z);
-  cluster.userData.kind = kind;
-  cluster.userData.available = true;
   g.collectibleClusters.push(cluster);
   g.scene.add(cluster);
 }
 
-function createGemCluster(kind, value) {
-  const cluster = new THREE.Group();
-  const primaryColor = kind === "diamond" ? 0x9ee8ff : 0x18b875;
-  const secondaryColor = kind === "diamond" ? 0xf4fdff : 0x08784f;
-  const glowColor = kind === "diamond" ? 0xc9f6ff : 0x60ffba;
-  const baseColor = kind === "diamond" ? 0x576b7b : 0x234638;
-  const primaryMaterial = new THREE.MeshPhysicalMaterial({
-    color: primaryColor,
-    emissive: kind === "diamond" ? 0x123c4d : 0x063d2b,
-    emissiveIntensity: 0.18,
-    metalness: 0.05,
-    roughness: kind === "diamond" ? 0.08 : 0.18,
-    transparent: true,
-    opacity: kind === "diamond" ? 0.7 : 0.88,
-    clearcoat: 0.9,
-  });
-  const secondaryMaterial = new THREE.MeshPhysicalMaterial({
-    color: secondaryColor,
-    emissive: kind === "diamond" ? 0x1d4b5c : 0x04261c,
-    emissiveIntensity: 0.16,
-    metalness: 0.08,
-    roughness: kind === "diamond" ? 0.06 : 0.2,
-    transparent: true,
-    opacity: kind === "diamond" ? 0.62 : 0.9,
-    clearcoat: 0.92,
-  });
-  const crystalGeometry =
-    kind === "diamond" ? new THREE.OctahedronGeometry(0.5, 1) : new THREE.OctahedronGeometry(0.45, 0);
-  const baseGeometry = new THREE.CylinderGeometry(0.72, 0.9, 0.25, 9);
-  const base = new THREE.Mesh(
-    baseGeometry,
-    new THREE.MeshStandardMaterial({ color: baseColor, roughness: 0.92 }),
-  );
-  base.position.y = 0.12;
-  base.receiveShadow = true;
-  cluster.add(base);
-
-  for (let index = 0; index < value; index += 1) {
-    const crystal = new THREE.Mesh(
-      crystalGeometry,
-      index % 2 === 0 ? primaryMaterial : secondaryMaterial,
-    );
-    const angle = (index / value) * Math.PI * 2;
-    const radius = index === 0 ? 0 : 0.28 + Math.random() * 0.24;
-    crystal.position.set(Math.cos(angle) * radius, 0.72 + index * 0.05, Math.sin(angle) * radius);
-    crystal.scale.set(
-      0.55 + Math.random() * 0.2,
-      kind === "diamond" ? 0.9 + Math.random() * 0.45 : 1.15 + Math.random() * 0.8,
-      0.55,
-    );
-    crystal.rotation.set(Math.random() * 0.45, angle, Math.random() * 0.45);
-    crystal.userData.baseY = crystal.position.y;
-    crystal.castShadow = true;
-    crystal.receiveShadow = true;
-    cluster.add(crystal);
-  }
-
-  const sparkle = new THREE.PointLight(glowColor, kind === "diamond" ? 0.9 : 0.75, 5);
-  sparkle.position.set(0, 1.5, 0);
-  cluster.add(sparkle);
-
-  return cluster;
-}
-
 function findOpenSpawnPoint() {
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    const x = Math.round(-WORLD_EDGE_START + Math.random() * WORLD_EDGE_START * 2);
-    const z = Math.round(-WORLD_EDGE_START + Math.random() * WORLD_EDGE_START * 2);
-    const tooCloseToPlayer =
-      g.avatar && distance2D(g.avatar.position, { x, z }) < 5.5;
-    const tooCloseToCluster = g.collectibleClusters.some(
-      (cluster) => distance2D(cluster.position, { x, z }) < 5,
-    );
-    const tooCloseToStore = distance2D({ x, z }, storePosition) < 7;
-    const tooCloseToLab = distance2D({ x, z }, labPosition) < 8;
-
-    if (!tooCloseToPlayer && !tooCloseToCluster && !tooCloseToStore && !tooCloseToLab) {
-      return { x, z };
-    }
+  // Start at a random cell and search the full map if nearby cells are blocked.
+  const side = WORLD_EDGE_START * 2 + 1;
+  const start = Math.floor(Math.random() * side * side);
+  for (let i = 0; i < side * side; i += 1) {
+    const index = (start + i) % (side * side);
+    const x = index % side - WORLD_EDGE_START;
+    const z = Math.floor(index / side) - WORLD_EDGE_START;
+    const point = { x, z };
+    if (g.avatar && distance2D(g.avatar.position, point) < 6) continue;
+    if (distance2D(point, storePosition) < 7 || distance2D(point, labPosition) < 8) continue;
+    if (distance2D(point, { x: -12, z: 8 }) < 5 || distance2D(point, { x: -18, z: 18 }) < 3) continue;
+    if (distance2D(point, { x: 23, z: 23 }) < 5 || Math.hypot(x, z + 21) < 5) continue;
+    if (g.trees.some((tree) => distance2D(point, tree) < tree.radius + 2.4)) continue;
+    if (g.collectibleClusters.some((cluster) => distance2D(point, cluster.position) < 5)) continue;
+    return point;
   }
-
-  return { x: -WORLD_EDGE_START * 0.7 + Math.random() * WORLD_EDGE_START * 1.4, z: -WORLD_EDGE_START * 0.7 + Math.random() * WORLD_EDGE_START * 1.4 };
-}
-
-function updateCollectibleClusters(delta) {
-  g.collectibleClusters.forEach((cluster) => {
-    cluster.rotation.y += delta * 0.45;
-    cluster.children.forEach((child, index) => {
-      if (child.isMesh && index > 0) {
-        child.position.y = child.userData.baseY + Math.sin(g.clock.elapsedTime * 2 + index) * 0.035;
-      }
-    });
-  });
 }
 
 function checkForCollectibleChallenge() {
   if (!mathPanel.hidden || !g.avatar || gameUI.shopOpen || gameUI.labOpen || gameUI.inventoryOpen) return;
 
-  const target = findFacingCluster();
-  if (target) {
-    openMathPanel(target);
-  }
+  gameUI.target = nearestCluster();
 }
 
-function findFacingCluster() {
-  const avatar = g.avatar;
-  const forward = g.scratch.clusterForward.set(Math.sin(avatar.rotation.y), 0, Math.cos(avatar.rotation.y));
-
-  return (
-    g.collectibleClusters.find((cluster) => {
-      if (!cluster.userData.available) return false;
-
-      const toCluster = g.scratch.toCluster.set(
-        cluster.position.x - avatar.position.x,
-        0,
-        cluster.position.z - avatar.position.z,
-      );
-      const distance = toCluster.length();
-
-      if (distance > 3.2) return false;
-
-      toCluster.normalize();
-      return forward.dot(toCluster) > 0.25;
-    }) || null
-  );
+function nearestCluster() {
+  let target = null;
+  let nearest = 3.2;
+  for (const cluster of g.collectibleClusters) {
+    if (!cluster.userData.available) continue;
+    const distance = distance2D(g.avatar.position, cluster.position);
+    if (distance > nearest) continue;
+    nearest = distance;
+    target = cluster;
+  }
+  return target;
 }
 
 function openMathPanel(cluster) {
-  if (gameUI.pointerLocked && document.exitPointerLock) document.exitPointerLock();
+  if (cluster.userData.kind === 'logic') {
+    openLogicLab(cluster);
+    return;
+  }
   pendingCluster = cluster;
   pendingCluster.userData.available = false;
   pendingChallenge = createChallenge(cluster.userData.kind);
@@ -1778,6 +1111,7 @@ function rewardForChallenge(kind, level) {
 
 function recordLearningAnswer(skill, correct) {
   const progress = learningProgress[skill];
+  if (progress.fixed) return;
   progress.recent.push(Boolean(correct));
   if (progress.recent.length > 5) progress.recent.shift();
   if (progress.recent.length < 5) {
@@ -1788,7 +1122,7 @@ function recordLearningAnswer(skill, correct) {
   const correctCount = progress.recent.filter(Boolean).length;
   const wrongCount = progress.recent.length - correctCount;
   if (correctCount >= 4) {
-    progress.level = Math.min(progress.level + 1, 4);
+    progress.level = Math.min(progress.level + 1, levelSamples[skill].length);
     progress.recent = [];
   } else if (wrongCount >= 3) {
     progress.level = Math.max(progress.level - 1, 1);
@@ -1819,13 +1153,31 @@ function markAnsweredQuestion(skill, problem) {
 
 function pickUnansweredProblem(skill, problems) {
   const answered = getAnsweredQuestions(skill);
-  const available = problems.filter((problem) => !answered.includes(problem.id));
-  if (available.length === 0) return null;
+  if (!problems.length) return null;
+  const seen = new Set(answered);
+  let available = problems.filter((problem) => !seen.has(problem.id));
+  if (!available.length) {
+    // Reopen only this pool, keeping the last few questions out of rotation.
+    const ids = new Set(problems.map((problem) => problem.id));
+    const recent = answered.filter((id) => ids.has(id)).slice(-Math.min(4, problems.length - 1));
+    learningProgress[skill].answered = answered.filter((id) => !ids.has(id)).concat(recent);
+    available = problems.filter((problem) => !recent.includes(problem.id));
+  }
 
   const picked = available[Math.floor(Math.random() * available.length)];
+  const options = picked.options ? picked.options.slice() : undefined;
+  let answer = picked.answer;
+  if (options) {
+    for (let i = options.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [options[i], options[j]] = [options[j], options[i]];
+    }
+    if (skill === 'reading') answer = options.indexOf(picked.options[picked.answer]);
+  }
   return {
     ...picked,
-    options: picked.options ? picked.options.slice() : undefined,
+    answer,
+    options,
     items: picked.items ? picked.items.slice() : undefined,
     accepted: picked.accepted ? picked.accepted.slice() : undefined,
     rejected: picked.rejected ? picked.rejected.slice() : undefined,
@@ -1833,6 +1185,7 @@ function pickUnansweredProblem(skill, problems) {
 }
 
 function makeMathProblems(level) {
+  if (level === 5) return makeAdvancedSums(level);
   const problems = [];
 
   if (level === 1) {
@@ -1851,7 +1204,7 @@ function makeMathProblems(level) {
 
   if (level === 2) {
     for (let left = 4; left <= 13; left += 1) {
-      for (let right = 2; right < 20 - left + 2; right += 1) {
+      for (let right = 2; right <= 20 - left; right += 1) {
         problems.push({ id: `math-2-add-${left}-${right}`, left, right, operator: "+", answer: left + right, level });
       }
     }
@@ -1906,6 +1259,9 @@ function makeMathProblems(level) {
 }
 
 function makeMathProblem(level) {
+  if (level === 4 && Math.random() < 0.75) {
+    return pickUnansweredProblem('math', makeAdvancedSums(level));
+  }
   return pickUnansweredProblem("math", makeMathProblems(level));
 }
 
@@ -2240,7 +1596,7 @@ function makeReadingProblem(level) {
         answer: 0,
       },
     ];
-    return pickUnansweredProblem("reading", inferenceQuestions);
+    return pickUnansweredProblem('reading', inferenceQuestions.concat(extraPassages()));
   }
 
   const pool = readingQuestions.filter((problem) => (problem.level || 2) === level);
@@ -2251,14 +1607,14 @@ function makeReadingProblem(level) {
   return pickUnansweredProblem("reading", source);
 }
 
-function openLogicLab() {
-  closeLabBench({ restorePointer: false });
-  if (gameUI.pointerLocked && document.exitPointerLock) document.exitPointerLock();
-  pendingCluster = null;
+function openLogicLab(cluster = null) {
+  closeLabBench({ restoreFocus: false });
+  pendingCluster = cluster;
+  if (cluster) cluster.userData.available = false;
   pendingChallenge = createChallenge("logic");
   currentLogicProblem = makeLogicProblem(pendingChallenge.level);
   if (!currentLogicProblem) {
-    pendingChallenge = null;
+    closeMathPanel({ restoreCluster: true });
     setGameStatusText("Pixel: Du har löst alla logikproblem just nu.", { autoClear: true });
     return;
   }
@@ -2283,7 +1639,8 @@ function makeLogicProblem(level) {
 }
 
 function makeLogicProblems(level) {
-  return makePatternProblems(level).concat(makeSortingProblems(level), makeRuleProblems(level));
+  const problems = makePatternProblems(level).concat(makeSortingProblems(level), makeRuleProblems(level));
+  return level === 4 ? problems.concat(makeClueProblems()) : problems;
 }
 
 function makePatternProblems(level) {
@@ -2403,15 +1760,15 @@ function makeSortingProblems(level) {
   }
 
   const sortSets = level === 3 ? [
-    { id: "step", prompt: "Talen ska öka med 3 varje steg. Vilket tal stör regeln?", items: ["3", "6", "12", "9", "15"], answer: "12", options: ["6", "12", "9"] },
+    { id: 'plus-three', prompt: 'Talen ska öka med 3. Vilket tal behöver bytas ut?', items: ['3', '6', '10', '12', '15'], answer: '10', options: ['6', '10', '12'] },
     { id: "double", prompt: "Talen ska dubbleras. Vilket tal ligger fel?", items: ["2", "4", "8", "12", "16"], answer: "12", options: ["8", "12", "16"] },
     { id: "alphabet", prompt: "Bokstäverna hoppar över en bokstav varje gång. Vilken ligger fel?", items: ["A", "C", "E", "H", "I"], answer: "H", options: ["E", "H", "I"] },
     { id: "shape-color", prompt: "Formerna ska först sorteras efter färg, sedan form. Vilken bryter ordningen?", items: ["blå cirkel", "blå fyrkant", "grön cirkel", "röd cirkel", "grön fyrkant"], answer: "röd cirkel", options: ["grön cirkel", "röd cirkel", "grön fyrkant"] },
   ] : [
-    { id: "shape", prompt: "Maskinen sorterar först färg, sedan storlek. Vilken ruta bryter ordningen?", items: ["röd liten", "röd stor", "blå liten", "blå stor", "grön liten"], answer: "grön liten", options: ["röd stor", "blå stor", "grön liten"] },
+    { id: 'pairs', prompt: 'Varje färg ska börja med en liten ruta och sluta med en stor. Vilken ruta har fel storlek?', items: ['röd liten', 'röd stor', 'blå liten', 'blå stor', 'grön liten', 'grön liten'], answer: 'Sista rutan', options: ['Första rutan', 'Tredje rutan', 'Sista rutan'] },
     { id: "minus-four", prompt: "Talen ska minska med 4. Vilket tal ligger fel?", items: ["28", "24", "20", "18", "12"], answer: "18", options: ["20", "18", "12"] },
     { id: "vowels", prompt: "Orden ska sorteras efter antal vokaler. Vilket ord stör regeln?", items: ["bil", "kaka", "banan", "sol", "melodi"], answer: "sol", options: ["kaka", "sol", "melodi"] },
-    { id: "mixed-code", prompt: "Koderna ska öka med en bokstav och ett tal. Vilken kod ligger fel?", items: ["A1", "B2", "C3", "E4", "D5"], answer: "E4", options: ["C3", "E4", "D5"] },
+    { id: "mixed-code", prompt: "Koderna ska öka med en bokstav och ett tal. Vilken kod ligger fel?", items: ["A1", "B2", "C3", "E4", "E5"], answer: "E4", options: ["C3", "E4", "E5"] },
   ];
   return sortSets.map((picked) => ({
     id: `logic-${level}-sort-${picked.id}`,
@@ -2499,10 +1856,11 @@ function renderLogicProblem(problem) {
     problem.items.forEach((item) => {
       track.appendChild(createLogicTile(item));
     });
-    const missing = document.createElement("div");
-    missing.className = "logic-tile logic-missing";
-    missing.textContent = "?";
-    track.appendChild(missing);
+    if (problem.kind === 'pattern') {
+      const missing = createLogicTile('?');
+      missing.classList.add('logic-missing');
+      track.appendChild(missing);
+    }
     logicMachine.appendChild(track);
   }
 
@@ -2537,7 +1895,10 @@ function createLogicTile(text) {
 }
 
 function renderColumnVisual(problem) {
-  if (problem.target) {
+  if (problem.second) {
+    return `<span class="math-inline">${problem.left} ${problem.operator} ${problem.right} ${problem.second} ${problem.extra} = ?</span>`;
+  }
+  if (problem.target !== undefined) {
     return `<span class="math-inline">${problem.left} ${problem.operator} ${problem.right} = ${problem.target}</span>`;
   }
   return `<span class="math-inline">${problem.left} ${problem.operator} ${problem.right} = ?</span>`;
@@ -2548,24 +1909,29 @@ function submitMathAnswer(event) {
 
   if (!activeProblem || !pendingCluster || !pendingChallenge) return;
 
-  const answer = Number.parseInt(mathAnswer.value, 10);
+  if (!/^[0-9]+$/.test(mathAnswer.value.trim())) {
+    setMathFeedback('Skriv ett helt tal med siffror.');
+    mathAnswer.focus();
+    return;
+  }
+  const answer = Number(mathAnswer.value.trim());
   pendingChallenge.attempts += 1;
 
   if (answer === activeProblem.answer) {
     const firstTry = pendingChallenge.attempts === 1;
     recordChallengeResult(firstTry);
     markAnsweredQuestion("math", activeProblem);
-    collectGemCluster(pendingCluster);
+    const earned = collectGemCluster(pendingCluster);
+    const message = 'Rätt! +' + rewardText(pendingChallenge.kind, earned, 0, false);
+    const discovery = pendingChallenge.discovery;
     closeMathPanel();
-    setGameStatusText(
-      firstTry ? "Rätt på första försöket. Bonus!" : "Rätt. Nya kristaller dök upp någon annanstans.",
-      { autoClear: true },
-    );
+    setGameStatusText(discovery ? message + ' · ' + discovery : message, { autoClear: true });
     return;
   }
 
   recordChallengeResult(false);
-  setMathFeedback("Nästan. Försök igen.");
+  mathReward.textContent = rewardText(pendingChallenge.kind, pendingChallenge.reward, pendingChallenge.level, false);
+  setMathFeedback(mathHint(activeProblem));
   mathAnswer.select();
 }
 
@@ -2577,14 +1943,17 @@ function submitReadingAnswer(chosenIndex) {
     const firstTry = pendingChallenge.attempts === 1;
     recordChallengeResult(firstTry);
     markAnsweredQuestion("reading", currentReadingProblem);
-    collectGemCluster(pendingCluster);
+    const earned = collectGemCluster(pendingCluster);
+    const message = 'Rätt! +' + rewardText(pendingChallenge.kind, earned, 0, false);
+    const discovery = pendingChallenge.discovery;
     closeMathPanel();
-    setGameStatusText(firstTry ? "Rätt på första försöket. Bonus!" : "Rätt!", { autoClear: true });
+    setGameStatusText(discovery ? message + ' · ' + discovery : message, { autoClear: true });
     return;
   }
 
   recordChallengeResult(false);
-  setMathFeedback("Fel. Försök igen.");
+  mathReward.textContent = rewardText(pendingChallenge.kind, pendingChallenge.reward, pendingChallenge.level, false);
+  setMathFeedback(currentReadingProblem.hint || 'Läs frågan igen. Leta efter en mening i texten som stöder ditt svar.');
 }
 
 function submitLogicAnswer(chosenOption) {
@@ -2593,27 +1962,37 @@ function submitLogicAnswer(chosenOption) {
   pendingChallenge.attempts += 1;
   if (chosenOption === currentLogicProblem.answer) {
     const firstTry = pendingChallenge.attempts === 1;
-    const firstTryBonus = firstTry ? 1 : 0;
     recordChallengeResult(firstTry);
-    markAnsweredQuestion("logic", currentLogicProblem);
-    resources.rubies += pendingChallenge.reward + firstTryBonus;
-    updateResourceCounters();
+    markAnsweredQuestion('logic', currentLogicProblem);
+    let earned;
+    if (pendingCluster) {
+      earned = collectGemCluster(pendingCluster);
+    } else {
+      earned = pendingChallenge.reward + (firstTry ? 1 : 0);
+      resources.rubies += earned;
+      updateResourceCounters();
+      saveGame();
+    }
+    const message = 'Rätt! +' + rewardText(pendingChallenge.kind, earned, 0, false);
+    const discovery = pendingChallenge.discovery;
     closeMathPanel();
-    setGameStatusText(firstTry ? "Pixel: Exakt. Du fick bonusrubin!" : "Pixel: Rätt. Rubinerna glöder.", {
-      autoClear: true,
-    });
-    saveGame();
+    setGameStatusText(discovery ? message + ' · ' + discovery : message, { autoClear: true });
     return;
   }
 
   recordChallengeResult(false);
-  setMathFeedback("Pixel: Nästan. Leta efter vad som ändras, sorteras eller väljs bort.");
+  mathReward.textContent = rewardText(pendingChallenge.kind, pendingChallenge.reward, pendingChallenge.level, false);
+  setMathFeedback(currentLogicProblem.hint || (currentLogicProblem.kind === 'rule'
+    ? 'Jämför båda grupperna. Vad har alla på vänster sida gemensamt?'
+    : 'Jämför två rutor i taget. Hur ändras talet, färgen eller formen?'));
 }
 
 function collectGemCluster(cluster) {
-  const firstTryBonus = pendingChallenge && pendingChallenge.attempts === 1 ? 1 : 0;
-  const value = (pendingChallenge ? pendingChallenge.reward : rewardForChallenge(cluster.userData.kind, 1)) + firstTryBonus;
-  if (cluster.userData.kind === "diamond") {
+  const firstTryBonus = pendingChallenge.attempts === 1 ? 1 : 0;
+  const value = pendingChallenge.reward + firstTryBonus;
+  if (cluster.userData.kind === 'logic') {
+    resources.rubies += value;
+  } else if (cluster.userData.kind === 'diamond') {
     resources.diamonds += value;
   } else {
     resources.emeralds += value;
@@ -2621,73 +2000,27 @@ function collectGemCluster(cluster) {
 
   updateResourceCounters();
 
-  const index = g.collectibleClusters.indexOf(cluster);
-  if (index >= 0) {
-    g.collectibleClusters.splice(index, 1);
+  if (cluster.userData.stop) {
+    pendingChallenge.discovery = stampStop(cluster.userData.stop);
+  } else {
+    const position = findOpenSpawnPoint();
+    cluster.position.set(position.x, getTerrainHeight(position.x, position.z), position.z);
+    cluster.userData.available = true;
   }
-  g.scene.remove(cluster);
-  spawnCollectibleCluster(cluster.userData.kind);
   saveGame();
+  return value;
 }
 
 function rewardText(kind, value, level, firstTryBonus) {
   if (kind === "logic") {
     const bonusText = firstTryBonus ? " (+1 bonus första försöket)" : "";
-    return `Nivå ${level}: ${value} ${value === 1 ? "rubin" : "rubiner"}${bonusText}`;
+    return `${level ? 'Nivå ' + level + ': ' : ''}${value} ${value === 1 ? "rubin" : "rubiner"}${bonusText}`;
   }
   const noun = kind === "diamond" ? "diamant" : "smaragd";
   const plural = kind === "diamond" ? "diamanter" : "smaragder";
   const levelText = level ? `Nivå ${level}: ` : "";
   const bonusText = firstTryBonus ? " (+1 bonus första försöket)" : "";
   return `${levelText}${value} ${value === 1 ? noun : plural}${bonusText}`;
-}
-
-function renderLabBench() {
-  labItems.innerHTML = "";
-  pixelPetItems.forEach((item) => {
-    const owned = ownedPixelPets.has(item.id);
-    const canAfford = resources.rubies >= item.rubyCost;
-
-    const card = document.createElement("div");
-    card.className = "lab-item";
-
-    const icon = createPixelPetPreview(item.id);
-
-    const info = document.createElement("div");
-    info.className = "shop-item-info";
-
-    const name = document.createElement("div");
-    name.className = "shop-item-name";
-    name.textContent = item.name;
-
-    const desc = document.createElement("div");
-    desc.className = "shop-item-desc";
-    desc.textContent = item.description;
-
-    info.appendChild(name);
-    info.appendChild(desc);
-
-    const price = document.createElement("span");
-    price.className = "shop-item-price price-ruby";
-    price.textContent = `${item.rubyCost} rubiner`;
-
-    const btn = document.createElement("button");
-    btn.className = "buy-btn lab-buy-btn";
-    if (owned) {
-      btn.textContent = "Byggd";
-      btn.disabled = true;
-    } else {
-      btn.textContent = "Bygg";
-      btn.disabled = !canAfford;
-      btn.addEventListener("click", () => buyPixelPet(item.id));
-    }
-
-    card.appendChild(icon);
-    card.appendChild(info);
-    card.appendChild(price);
-    card.appendChild(btn);
-    labItems.appendChild(card);
-  });
 }
 
 function createPixelPetPreview(itemId, altText = "") {
@@ -2710,8 +2043,8 @@ function createPixelPetPreview(itemId, altText = "") {
 function openLabBench() {
   if (typeof resetMobileInput === "function") resetMobileInput();
   if (gameUI.labOpen) return;
-  if (gameUI.pointerLocked && document.exitPointerLock) document.exitPointerLock();
   gameUI.labOpen = true;
+  labItems.scrollTop = 0;
   renderLabBench();
   labPanel.hidden = false;
   labPrompt.hidden = true;
@@ -2722,6 +2055,7 @@ function buyPixelPet(itemId) {
   if (!item || ownedPixelPets.has(itemId) || resources.rubies < item.rubyCost) return;
   resources.rubies -= item.rubyCost;
   ownedPixelPets.add(itemId);
+  if (rewardGoal === itemId) rewardGoal = null;
   updateResourceCounters();
   renderLabBench();
   saveGame();
@@ -2743,79 +2077,6 @@ function unequipPixelPet() {
   saveGame();
 }
 
-function renderShop() {
-  shopItems.innerHTML = "";
-  brainrotShopItems.forEach((item) => {
-    const owned = ownedBrainrots.has(item.id);
-    const canAfford = resources.emeralds >= item.emeraldCost && resources.diamonds >= item.diamondCost;
-
-    const card = document.createElement("div");
-    card.className = `shop-item rarity-${item.rarity || "common"}`;
-
-    const art = createBrainrotCardArt(item);
-    art.classList.add("shop-item-art");
-
-    const info = document.createElement("div");
-    info.className = "shop-item-info";
-
-    const name = document.createElement("div");
-    name.className = "shop-item-name";
-    name.textContent = item.name;
-
-    const desc = document.createElement("div");
-    desc.className = "shop-item-desc";
-    desc.textContent = item.description;
-
-    const rarity = document.createElement("span");
-    rarity.className = "brainrot-card-rarity shop-item-rarity";
-    rarity.textContent = getBrainrotRarityLabel(item.rarity);
-
-    info.appendChild(name);
-    info.appendChild(rarity);
-    info.appendChild(desc);
-
-    const actions = document.createElement("div");
-    actions.className = "shop-item-actions";
-
-    const price = document.createElement("span");
-    price.className = "shop-item-price";
-    if (item.emeraldCost > 0) {
-      price.appendChild(createPricePart('price-emerald', `${item.emeraldCost}★`));
-    }
-    if (item.diamondCost > 0) {
-      if (price.childNodes.length > 0) price.appendChild(document.createTextNode(' '));
-      price.appendChild(createPricePart('price-diamond', `${item.diamondCost}♦`));
-    }
-
-    const btn = document.createElement("button");
-    btn.className = "buy-btn";
-    if (owned) {
-      btn.textContent = "Ägd";
-      btn.classList.add("owned");
-      btn.disabled = true;
-    } else {
-      btn.textContent = "Köp";
-      btn.disabled = !canAfford;
-      btn.addEventListener("click", () => buyBrainrot(item.id));
-    }
-
-    actions.appendChild(price);
-    actions.appendChild(btn);
-
-    card.appendChild(art);
-    card.appendChild(info);
-    card.appendChild(actions);
-    shopItems.appendChild(card);
-  });
-}
-
-function createPricePart(className, text) {
-  const part = document.createElement("span");
-  part.className = className;
-  part.textContent = text;
-  return part;
-}
-
 function buyBrainrot(itemId) {
   const item = brainrotShopItems.find((i) => i.id === itemId);
   if (!item || ownedBrainrots.has(itemId)) return;
@@ -2824,6 +2085,7 @@ function buyBrainrot(itemId) {
   resources.emeralds -= item.emeraldCost;
   resources.diamonds -= item.diamondCost;
   ownedBrainrots.add(itemId);
+  if (rewardGoal === itemId) rewardGoal = null;
   updateResourceCounters();
   renderShop();
   saveGame();
@@ -2948,7 +2210,7 @@ function renderInventoryItems() {
 
         const button = document.createElement("button");
         button.className = "buy-btn companion-equip-btn";
-        button.textContent = active ? "Ta av" : "Aktivera";
+        button.textContent = active ? 'Ta av' : 'Ta med';
         if (active) {
           button.addEventListener("click", unequipPixelPet);
         } else {
@@ -2970,8 +2232,8 @@ function renderInventoryItems() {
 function openShop() {
   if (typeof resetMobileInput === "function") resetMobileInput();
   if (gameUI.shopOpen) return;
-  if (gameUI.pointerLocked && document.exitPointerLock) document.exitPointerLock();
   gameUI.shopOpen = true;
+  shopItems.scrollTop = 0;
   renderShop();
   shopPanel.hidden = false;
   storePrompt.hidden = true;
@@ -2980,7 +2242,6 @@ function openShop() {
 function openInventory() {
   if (typeof resetMobileInput === "function") resetMobileInput();
   if (gameUI.inventoryOpen) return;
-  if (gameUI.pointerLocked && document.exitPointerLock) document.exitPointerLock();
   gameUI.inventoryOpen = true;
   renderInventoryItems();
   inventoryPanel.hidden = false;
@@ -2990,5 +2251,5 @@ mathPanel.addEventListener("submit", submitMathAnswer);
 mathClose.addEventListener("click", () => closeMathPanel({ restoreCluster: true }));
 shopClose.addEventListener("click", closeShop);
 labClose.addEventListener("click", closeLabBench);
-labStartTest.addEventListener("click", openLogicLab);
+labStartTest.addEventListener('click', () => openLogicLab());
 inventoryClose.addEventListener("click", closeInventory);

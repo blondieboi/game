@@ -24,6 +24,10 @@ function stopGame() {
     if (game.renderer) game.renderer.setAnimationLoop(null);
   }
   keys.clear();
+  gameUI.target = null;
+  hudPause.hidden = true;
+  gemAction.hidden = true;
+  goalTracker.hidden = true;
   resetMobileInput();
   closeMathPanel({ restoreCluster: true });
   closeShop();
@@ -31,11 +35,9 @@ function stopGame() {
   closeInventory();
   clearGameState();
   gameUI.gamePaused = false;
-  gameUI.lockTransition = false;
   pauseOverlay.hidden = true;
   storePrompt.hidden = true;
   labPrompt.hidden = true;
-  if (gameUI.pointerLocked && document.exitPointerLock) document.exitPointerLock();
   updateMobileAction();
   saveGame();
 }
@@ -46,6 +48,7 @@ function startGame() {
   gameScreen.hidden = false;
 
   if (!window.THREE) {
+    hudPause.hidden = false;
     setGameStatusText("3D-motorn kunde inte laddas. Kontrollera internet och ladda om sidan.");
     return;
   }
@@ -53,26 +56,38 @@ function startGame() {
   setGameStatusText("");
 
   if (!game) {
-    game = createGame();
+    try {
+      game = createGame();
+    } catch (error) {
+      console.error(error);
+      hudPause.hidden = false;
+      setGameStatusText('Det gick inte att starta 3D-världen. Öppna pausmenyn för att gå tillbaka.');
+      return;
+    }
     setGameRef(game);
   }
 
+  game.cameraYaw = Math.PI;
+  gameUI.target = null;
+  gameUI.nearStore = false;
+  gameUI.nearLab = false;
   rebuildAvatar();
+  game.avatar.rotation.y = game.cameraYaw;
+  game.camera.position.set(0, game.avatar.position.y + 3.65, 6.3);
+  game.camera.lookAt(0, game.avatar.position.y + 1.95, 0);
   syncPixelPet();
   applyWorldMood();
   ensureCollectibleClusters();
   updateResourceCounters();
   resizeGame();
   game.running = true;
+  clearMovement();
   game.clock.start();
   game.renderer.setAnimationLoop(updateGame);
-  setGameStatusText("Hitta kristaller. Ställ dig framför dem och svara på frågan.");
+  setGameStatusText(canUseTouchControls()
+    ? 'Gå med spaken. Dra på marken för att se dig omkring.'
+    : 'Gå med WASD eller pilarna. Dra för att se dig omkring. Välj med E.', { autoClear: true });
   gameCanvas.focus();
-  if (shouldUsePointerLock()) {
-    acquirePointerLock();
-  } else {
-    gameUI.lockTransition = false;
-  }
 }
 
 function createGame() {
@@ -87,7 +102,7 @@ function createGame() {
   const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 160);
   camera.position.set(0, 5.2, 8.5);
 
-  const hemiLight = new THREE.HemisphereLight(0xffffff, 0x36513d, 0.85);
+  const hemiLight = new THREE.HemisphereLight(0xfff9ed, 0x567469, 0.72);
   scene.add(hemiLight);
 
   const sunLight = new THREE.DirectionalLight(0xffffff, 1.1);
@@ -100,6 +115,8 @@ function createGame() {
 
   const trees = [];
   createWorldObjects(scene, trees);
+  const stalls = [buildStall(scene, false), buildStall(scene, true)];
+  const expedition = createExpedition(scene, trees);
   const collectibleClusters = [];
 
   return {
@@ -112,6 +129,8 @@ function createGame() {
     avatar: null,
     trees,
     collectibleClusters,
+    stalls,
+    expedition,
     pixelPet: null,
     running: false,
     velocity: new THREE.Vector3(),
@@ -124,12 +143,9 @@ function createGame() {
       cameraTarget: new THREE.Vector3(),
       cameraOffset: new THREE.Vector3(),
       cameraPosition: new THREE.Vector3(),
-      away: new THREE.Vector3(),
       petSide: new THREE.Vector3(),
       petBack: new THREE.Vector3(),
       petTarget: new THREE.Vector3(),
-      clusterForward: new THREE.Vector3(),
-      toCluster: new THREE.Vector3(),
     },
   };
 }
@@ -140,8 +156,10 @@ function rebuildAvatar({ preserveTransform = false } = {}) {
   const avatarRotationY = preserveTransform && game.avatar ? game.avatar.rotation.y : 0;
   if (game.avatar) {
     game.scene.remove(game.avatar);
+    disposeAvatar(game.avatar);
   }
   game.avatar = createAvatar();
+  if (expeditionStamps.size === TRAIL_STOPS.length) addExplorerStar(game.avatar);
   game.avatar.position.copy(avatarPosition);
   game.avatar.position.y = getTerrainHeight(game.avatar.position.x, game.avatar.position.z);
   game.avatar.rotation.y = avatarRotationY;
@@ -164,30 +182,18 @@ function updateGame() {
     resetMobileInput();
   }
 
-  if (mobileInput.active || gameUI.pointerLocked) {
-    const forward = game.scratch.forward.set(0, 0, 0);
-    game.camera.getWorldDirection(forward);
-    forward.y = 0;
-    if (forward.lengthSq() > 0) forward.normalize();
-
-    const right = game.scratch.right.set(1, 0, 0).applyQuaternion(game.camera.quaternion);
-    right.y = 0;
-    right.normalize();
-
+  if (canUseMobileMovement()) {
+    const forward = game.scratch.forward.set(Math.sin(game.cameraYaw), 0, Math.cos(game.cameraYaw));
+    const right = game.scratch.right.set(-forward.z, 0, forward.x);
     if (mobileInput.active) {
       move.addScaledVector(forward, mobileInput.z);
       move.addScaledVector(right, mobileInput.x);
     } else {
-      if (keys.has("KeyW")) move.add(forward);
-      if (keys.has("KeyS")) move.sub(forward);
-      if (keys.has("KeyA")) move.sub(right);
-      if (keys.has("KeyD")) move.add(right);
+      if (keys.has('KeyW') || keys.has('ArrowUp')) move.add(forward);
+      if (keys.has('KeyS') || keys.has('ArrowDown')) move.sub(forward);
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) move.sub(right);
+      if (keys.has('KeyD') || keys.has('ArrowRight')) move.add(right);
     }
-  } else {
-    if (keys.has("KeyW")) move.z -= 1;
-    if (keys.has("KeyS")) move.z += 1;
-    if (keys.has("KeyA")) move.x -= 1;
-    if (keys.has("KeyD")) move.x += 1;
   }
 
   const inputStrength = clamp(move.length(), 0, 1);
@@ -220,30 +226,39 @@ function updateGame() {
 
     game.avatar.position.x = clamp(game.avatar.position.x, -WORLD_LIMIT, WORLD_LIMIT);
     game.avatar.position.z = clamp(game.avatar.position.z, -WORLD_LIMIT, WORLD_LIMIT);
-    game.avatar.position.y = getTerrainHeight(game.avatar.position.x, game.avatar.position.z);
-    if (!gameUI.pointerLocked) {
-      game.avatar.rotation.y = mobileInput.active
-        ? Math.atan2(move.x, move.z)
-        : Math.atan2(move.x, -move.z);
-    }
+    game.avatar.position.y = walkingHeight(game.avatar.position);
+    const facing = Math.atan2(move.x, move.z);
+    const turn = facing - game.avatar.rotation.y;
+    game.avatar.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.min(1, delta * 16);
   }
 
   if (!hadInput && game.avatar) {
-    game.avatar.position.y = getTerrainHeight(game.avatar.position.x, game.avatar.position.z);
+    game.avatar.position.y = walkingHeight(game.avatar.position);
   }
 
   animateAvatar(hadInput, delta);
 
-  updateCollectibleClusters(delta);
+  animateExpedition(delta);
+  animateStalls(delta, game.clock.elapsedTime);
   checkForCollectibleChallenge();
 
-  const distToStore = distance2D(game.avatar.position, storePosition);
-  gameUI.nearStore = distToStore < storeRadius;
-  const distToLab = distance2D(game.avatar.position, labPosition);
-  gameUI.nearLab = distToLab < labRadius;
+  const position = game.avatar.position;
+  gameUI.nearStore = atCounter(position, storePosition, storeRadius);
+  gameUI.nearLab = atCounter(position, labPosition, labRadius);
   updatePixelPet(delta);
 
   const useTouchControls = canUseTouchControls();
+  const free = canUseMobileMovement();
+  const target = gameUI.target;
+  const showGem = free && target && !gameUI.nearLab && !gameUI.nearStore;
+  gemAction.hidden = !showGem || useTouchControls;
+  if (showGem) {
+    const action = gemLabel(target);
+    gemAction.textContent = action + ' · E';
+  }
+  hudPause.hidden = !free || useTouchControls;
+  updateGoal();
+  updateTrail();
   storePrompt.hidden =
     useTouchControls ||
     !gameUI.nearStore ||
@@ -263,18 +278,36 @@ function updateGame() {
 
   const cameraTarget = game.scratch.cameraTarget.set(
     game.avatar.position.x,
-    game.avatar.position.y + PLAYER_HEIGHT + 0.35,
+    game.avatar.position.y + 1.95,
     game.avatar.position.z,
   );
-  const angle = game.avatar.rotation.y;
+  const angle = game.cameraYaw;
   const cameraOffset = game.scratch.cameraOffset.set(
-    -7.2 * Math.sin(angle),
-    4.2,
-    -7.2 * Math.cos(angle),
+    -6.3 * Math.sin(angle),
+    1.7,
+    -6.3 * Math.cos(angle),
   );
-  game.camera.position.lerp(game.scratch.cameraPosition.copy(cameraTarget).add(cameraOffset), 0.08);
+  game.camera.position.lerp(game.scratch.cameraPosition.copy(cameraTarget).add(cameraOffset), 1 - Math.exp(-7 * delta));
   game.camera.lookAt(cameraTarget);
+  clearCameraView(game);
   game.renderer.render(game.scene, game.camera);
+}
+
+// Hide trees intersecting the camera-to-player segment, including the canopy.
+function clearCameraView(world) {
+  const pos = world.avatar.position;
+  const dx = world.camera.position.x - pos.x;
+  const dz = world.camera.position.z - pos.z;
+  const lengthSquared = Math.max(dx * dx + dz * dz, 0.001);
+  for (const tree of world.trees) {
+    if (!tree.trunk) continue;
+    const x = tree.x - pos.x;
+    const z = tree.z - pos.z;
+    const t = clamp((x * dx + z * dz) / lengthSquared, 0, 1);
+    const gap = (x - t * dx) ** 2 + (z - t * dz) ** 2;
+    tree.foliage.visible = gap > (tree.width + 0.5) ** 2;
+    tree.trunk.visible = gap > (tree.radius + 0.45) ** 2;
+  }
 }
 
 function resizeGame() {
@@ -289,7 +322,15 @@ function resizeGame() {
 function pauseGame() {
   if (gameUI.gamePaused) return;
   gameUI.gamePaused = true;
-  if (gameUI.pointerLocked && document.exitPointerLock) document.exitPointerLock();
+  trailButton.hidden = true;
+  storePrompt.hidden = true;
+  labPrompt.hidden = true;
+  controlsHelp.textContent = canUseTouchControls()
+    ? 'Gå med vänster tumme. Dra med höger tumme för att vända kameran. Tryck på knappen vid kristallen för att börja.'
+    : 'Gå med WASD eller pilarna. Dra för att vända kameran. E väljer, I öppnar ryggsäcken och Esc pausar. M öppnar Kristalljakten.';
+  hudPause.hidden = true;
+  goalTracker.hidden = true;
+  gemAction.hidden = true;
   pauseOverlay.hidden = false;
   keys.clear();
   resetMobileInput();
@@ -300,39 +341,21 @@ function resumeGame() {
   if (!gameUI.gamePaused) return;
   gameUI.gamePaused = false;
   pauseOverlay.hidden = true;
-  gameCanvas.focus();
-  if (shouldUsePointerLock()) {
-    gameUI.lockTransition = true;
-    acquirePointerLock();
-  } else {
-    gameUI.lockTransition = false;
+  if (!game || !game.running) {
+    showTitle();
+    return;
   }
+  gameCanvas.focus();
   updateMobileAction();
 }
 
-function acquirePointerLock() {
-  if (!shouldUsePointerLock()) {
-    gameUI.lockTransition = false;
-    return;
-  }
-  gameCanvas.requestPointerLock();
-  let tries = 0;
-  const interval = setInterval(() => {
-    tries++;
-    if (gameUI.pointerLocked || tries > 8) {
-      clearInterval(interval);
-      gameUI.lockTransition = false;
-      return;
-    }
-    gameCanvas.requestPointerLock();
-  }, 60);
-}
-
-function shouldUsePointerLock() {
-  return Boolean(
-    gameCanvas.requestPointerLock &&
-    !canUseTouchControls()
-  );
+function interactWithWorld() {
+  if (!canUseMobileMovement()) return;
+  if (gameUI.nearLab) openLabBench();
+  else if (gameUI.nearStore) openShop();
+  else if (gameUI.target && gameUI.target.userData.available) openMathPanel(gameUI.target);
+  resetMobileInput();
+  updateMobileAction();
 }
 
 function canUseTouchControls() {
@@ -427,17 +450,27 @@ function updateMobileAction() {
     mobileAction.hidden = false;
     mobileAction.textContent = "Handla";
     storePrompt.textContent = "Tryck på Handla";
+  } else if (!blocked && gameUI.target) {
+    mobileAction.hidden = false;
+    mobileAction.textContent = gemLabel(gameUI.target);
   } else {
     mobileAction.hidden = true;
   }
 
   if (!canUseTouchControls()) {
-    storePrompt.textContent = "Tryck E för att handla";
-    labPrompt.textContent = "Tryck E för Pixelbänken";
+    storePrompt.textContent = "E · Prata med Mira";
+    labPrompt.textContent = "E · Prata med Professor Pixel";
   }
 }
 
 window.addEventListener("keydown", (event) => {
+  if (difficultyDialog.open || trailDialog.open || gameScreen.hidden) return;
+  if (event.code === 'KeyM' && !event.repeat && canUseMobileMovement()) {
+    event.preventDefault();
+    openTrail();
+    return;
+  }
+  if (event.repeat && !event.code.startsWith('Arrow')) return;
   if (
     !gameScreen.hidden &&
     !gameUI.gamePaused &&
@@ -445,7 +478,7 @@ window.addEventListener("keydown", (event) => {
     !gameUI.shopOpen &&
     !gameUI.labOpen &&
     !gameUI.inventoryOpen &&
-    ["KeyW", "KeyA", "KeyS", "KeyD"].includes(event.code)
+    ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)
   ) {
     keys.add(event.code);
     event.preventDefault();
@@ -456,10 +489,8 @@ window.addEventListener("keydown", (event) => {
       closeShop();
     } else if (gameUI.labOpen) {
       closeLabBench();
-    } else if (gameUI.nearLab) {
-      openLabBench();
-    } else if (gameUI.nearStore) {
-      openShop();
+    } else {
+      interactWithWorld();
     }
     event.preventDefault();
   }
@@ -489,6 +520,9 @@ window.addEventListener("keydown", (event) => {
     } else if (gameUI.gamePaused) {
       resumeGame();
       event.preventDefault();
+    } else {
+      pauseGame();
+      event.preventDefault();
     }
   }
 });
@@ -499,33 +533,23 @@ window.addEventListener("keyup", (event) => {
 
 window.addEventListener("resize", resizeGame);
 
-gameCanvas.addEventListener("click", () => {
-  if (shouldUsePointerLock() && !gameUI.pointerLocked && mathPanel.hidden && !gameUI.shopOpen && !gameUI.labOpen && !gameUI.inventoryOpen) {
-    gameCanvas.requestPointerLock();
-  }
+var cameraDrag = null;
+
+gameCanvas.addEventListener('pointerdown', (event) => {
+  if (!game || !game.running || !canUseMobileMovement() || cameraDrag || event.button !== 0) return;
+  cameraDrag = { id: event.pointerId, x: event.clientX };
+  gameCanvas.setPointerCapture(event.pointerId);
 });
 
-document.addEventListener("pointerlockchange", () => {
-  gameUI.pointerLocked = document.pointerLockElement === gameCanvas;
-  if (!game || !game.running) return;
-  if (!gameUI.pointerLocked) {
-    if (!shouldUsePointerLock()) {
-      gameUI.lockTransition = false;
-      return;
-    }
-    if (!gameUI.gamePaused && mathPanel.hidden && !gameUI.shopOpen && !gameUI.labOpen && !gameUI.inventoryOpen && !gameUI.lockTransition) {
-      pauseGame();
-    }
-    return;
-  }
-  gameUI.lockTransition = false;
+gameCanvas.addEventListener('pointermove', (event) => {
+  if (!cameraDrag || cameraDrag.id !== event.pointerId || !canUseMobileMovement()) return;
+  game.cameraYaw -= (event.clientX - cameraDrag.x) * MOUSE_SENSITIVITY;
+  game.cameraYaw = Math.atan2(Math.sin(game.cameraYaw), Math.cos(game.cameraYaw));
+  cameraDrag.x = event.clientX;
 });
 
-document.addEventListener("mousemove", (event) => {
-  if (!gameUI.pointerLocked || !game || !game.running) return;
-  if (mathPanel.hidden && !gameUI.shopOpen && !gameUI.labOpen && !gameUI.inventoryOpen) {
-    game.avatar.rotation.y -= event.movementX * MOUSE_SENSITIVITY;
-  }
+gameCanvas.addEventListener('lostpointercapture', (event) => {
+  if (cameraDrag && cameraDrag.id === event.pointerId) cameraDrag = null;
 });
 
 if (mobileJoystick) {
@@ -560,37 +584,18 @@ if (mobileJoystick) {
   });
 }
 
-document.addEventListener("pointerdown", (event) => {
-  if (!mobileInput.active || !mobileJoystick || mobileJoystick.contains(event.target)) return;
+function clearMovement() {
+  keys.clear();
+  cameraDrag = null;
   resetMobileInput();
-}, true);
-
-document.addEventListener("pointerup", () => {
-  if (mobileInput.active) resetMobileInput();
-});
-
-document.addEventListener("pointercancel", () => {
-  if (mobileInput.active) resetMobileInput();
-});
-
-window.addEventListener("blur", resetMobileInput);
-
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) resetMobileInput();
-});
-
-if (mobileAction) {
-  mobileAction.addEventListener("click", () => {
-    if (gameScreen.hidden || gameUI.gamePaused || !mathPanel.hidden || gameUI.inventoryOpen) return;
-    if (gameUI.nearLab && !gameUI.shopOpen) {
-      openLabBench();
-    } else if (gameUI.nearStore && !gameUI.labOpen) {
-      openShop();
-    }
-    resetMobileInput();
-    updateMobileAction();
-  });
 }
+
+window.addEventListener('blur', clearMovement);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearMovement();
+});
+
+mobileAction.addEventListener('click', interactWithWorld);
 
 if (mobileInventory) {
   mobileInventory.addEventListener("click", () => {

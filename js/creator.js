@@ -33,16 +33,20 @@ function showTitle() {
   titleScreen.hidden = false;
   creatorScreen.hidden = true;
   gameScreen.hidden = true;
+  setCurrentCharacter(null);
   renderCharacterList(loadGame());
+  const primary = document.querySelector('.character-card-body') || newCharacterBtn;
+  primary.focus({ preventScroll: true });
 }
 
 function showCreator() {
   titleScreen.hidden = true;
   gameScreen.hidden = true;
   creatorScreen.hidden = false;
-  stopGame();
+  goToStep(0);
   initAvatarPreview();
   rebuildAvatarPreview();
+  nameInput.focus({ preventScroll: true });
 }
 
 function goToStep(step) {
@@ -51,7 +55,8 @@ function goToStep(step) {
   stepLabel.textContent = stepLabels[step];
   prevStepButton.hidden = step === 0;
   nextStepButton.hidden = step === stepPanels.length - 1;
-  startGameButton.hidden = step !== stepPanels.length - 1;
+  startGameButton.hidden = false;
+  startGameButton.textContent = step === stepPanels.length - 1 ? 'Starta' : 'Spela nu';
   currentStep = step;
 }
 
@@ -107,21 +112,26 @@ function initAvatarPreview() {
   if (avatarPreviewRenderer || !avatarPreviewCanvas || !window.THREE || typeof createAvatar !== "function") return;
   avatarPreviewScene = new THREE.Scene();
   avatarPreviewCamera = new THREE.PerspectiveCamera(28, 1, 0.1, 20);
-  avatarPreviewCamera.position.set(0, 1.28, 5);
+  avatarPreviewCamera.position.set(0, 1.32, 5.35);
   avatarPreviewCamera.lookAt(0, 1.05, 0);
 
+  const rim = new THREE.DirectionalLight(0xffe6ae, 0.85);
+  rim.position.set(-3, 3, -3);
+  avatarPreviewScene.add(rim);
   const keyLight = new THREE.DirectionalLight(0xffffff, 1.25);
   keyLight.position.set(2.5, 4.5, 4);
   avatarPreviewScene.add(keyLight);
   avatarPreviewScene.add(new THREE.AmbientLight(0xffffff, 0.55));
 
-  avatarPreviewRenderer = new THREE.WebGLRenderer({
-    canvas: avatarPreviewCanvas,
-    alpha: true,
-    antialias: true,
-  });
-  avatarPreviewCanvas.style.width = "min(14rem, 78vw)";
-  avatarPreviewCanvas.style.height = "20rem";
+  try {
+    avatarPreviewRenderer = new THREE.WebGLRenderer({
+      canvas: avatarPreviewCanvas,
+      alpha: true,
+      antialias: true,
+    });
+  } catch {
+    return;
+  }
   character.style.opacity = "0";
   character.style.pointerEvents = "none";
   avatarPreviewRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -134,6 +144,7 @@ function rebuildAvatarPreview() {
   if (!avatarPreviewRenderer) return;
   if (avatarPreviewRoot) {
     avatarPreviewScene.remove(avatarPreviewRoot);
+    disposeAvatar(avatarPreviewRoot);
   }
   avatarPreviewRoot = createAvatar();
   avatarPreviewRoot.rotation.y = avatarPreviewAngle;
@@ -144,10 +155,12 @@ function rebuildAvatarPreview() {
 
 function renderAvatarPreview() {
   if (!avatarPreviewRenderer || !avatarPreviewCanvas || !avatarPreviewRoot) return;
+  if (creatorScreen.hidden) return;
   const rect = avatarPreviewCanvas.getBoundingClientRect();
   const width = Math.max(1, Math.round(rect.width));
   const height = Math.max(1, Math.round(rect.height));
   avatarPreviewCamera.aspect = width / height;
+  avatarPreviewCamera.position.z = Math.max(5.35, 3.2 / avatarPreviewCamera.aspect);
   avatarPreviewCamera.updateProjectionMatrix();
   avatarPreviewRenderer.setSize(width, height, false);
   avatarPreviewRenderer.render(avatarPreviewScene, avatarPreviewCamera);
@@ -163,21 +176,6 @@ function setPreviewRotation(value) {
     avatarPreviewRoot.rotation.y = avatarPreviewAngle;
     renderAvatarPreview();
   }
-}
-
-function safeSetLearningProgress(progress) {
-  if (typeof setLearningProgress === "function") {
-    setLearningProgress(progress);
-    return;
-  }
-  const source = progress || DEFAULT_LEARNING_PROGRESS;
-  ["math", "reading", "logic"].forEach((topic) => {
-    learningProgress[topic].level = Math.max(1, Math.min(4, Number(source[topic] && source[topic].level) || 1));
-    learningProgress[topic].recent =
-      Array.isArray(source[topic] && source[topic].recent) ? source[topic].recent.slice(-5).map(Boolean) : [];
-    learningProgress[topic].answered =
-      Array.isArray(source[topic] && source[topic].answered) ? source[topic].answered.map(String) : [];
-  });
 }
 
 function randomChoice(items) {
@@ -241,10 +239,40 @@ function validateCharacterName(shouldFocus) {
   return true;
 }
 
+function renderPortrait(saved) {
+  if (!avatarPreviewRenderer) return null;
+  const state = {};
+  for (const type of Object.keys(DEFAULT_CHARACTER_STATE)) {
+    state[type] = normalizeChoice(type, saved && saved[type] || DEFAULT_CHARACTER_STATE[type]);
+  }
+  const portrait = document.createElement('canvas');
+  portrait.className = 'profile-portrait';
+  portrait.width = 160;
+  portrait.height = 160;
+  portrait.setAttribute('aria-hidden', 'true');
+  const model = createAvatar(state);
+  model.rotation.y = -0.24;
+  if (avatarPreviewRoot) avatarPreviewScene.remove(avatarPreviewRoot);
+  avatarPreviewScene.add(model);
+  const camera = avatarPreviewCamera.clone();
+  camera.aspect = 1;
+  camera.position.set(0, 1.74, 2.85);
+  camera.lookAt(0, 1.54, 0);
+  camera.updateProjectionMatrix();
+  avatarPreviewRenderer.setSize(160, 160, false);
+  avatarPreviewRenderer.render(avatarPreviewScene, camera);
+  portrait.getContext('2d').drawImage(avatarPreviewCanvas, 0, 0, 160, 160);
+  avatarPreviewScene.remove(model);
+  disposeAvatar(model);
+  if (avatarPreviewRoot) avatarPreviewScene.add(avatarPreviewRoot);
+  return portrait;
+}
+
 function renderCharacterList(data) {
   const list = document.querySelector("#character-list");
   list.textContent = "";
   const names = Object.keys(data.characters);
+  titleScreen.classList.toggle('has-characters', names.length > 0);
   if (names.length === 0) {
     const empty = document.createElement("p");
     empty.className = "empty-list";
@@ -252,9 +280,12 @@ function renderCharacterList(data) {
     list.appendChild(empty);
     return;
   }
+  initAvatarPreview();
+  const last = names.includes(data.lastPlayed) ? data.lastPlayed : names[0];
+  names.sort((a, b) => Number(b === last) - Number(a === last));
   names.forEach((name) => {
     const charData = data.characters[name];
-    const s = charData.state;
+    const s = charData.state || {};
     const card = document.createElement("div");
     card.className = "character-card";
     const body = document.createElement("button");
@@ -262,37 +293,28 @@ function renderCharacterList(data) {
     body.type = "button";
     const cardName = document.createElement("span");
     cardName.className = "card-name";
-    cardName.textContent = name;
-    const swatches = document.createElement("div");
-    swatches.className = "card-swatches";
-    [
-      ["hairColor", "#4b2d1c"],
-      ["skin", "#b97455"],
-      ["shirtColor", "#1e88e5"],
-      ["pantsColor", "#43a047"],
-    ].forEach(([type, fallback]) => {
-      const swatch = document.createElement("span");
-      swatch.className = "card-swatch";
-      swatch.style.background = colorLookup[s[type]] || fallback;
-      swatches.appendChild(swatch);
-    });
+    cardName.textContent = name === last ? 'Fortsätt som ' + name : name;
+    const portrait = renderPortrait(s);
+    if (portrait) body.appendChild(portrait);
     body.appendChild(cardName);
-    body.appendChild(swatches);
     body.addEventListener("click", () => {
-      loadCharacter(name, charData);
+      const latest = getSaveData().characters[name];
+      if (!latest) return;
+      loadCharacter(name, latest);
       startGame();
     });
+    const goal = document.createElement('span');
+    goal.className = 'card-goal';
+    goal.textContent = describeGoal(charData.goal, charData) || passportText(charData.stamps);
+    body.appendChild(goal);
     card.appendChild(body);
-    const del = document.createElement("button");
-    del.className = "card-delete";
-    del.type = "button";
-    del.setAttribute("aria-label", `Ta bort ${name}`);
-    del.textContent = "×";
-    del.addEventListener("click", (e) => {
-      e.stopPropagation();
-      deleteCharacter(name);
-    });
-    card.appendChild(del);
+    const settings = document.createElement('button');
+    settings.className = 'profile-button';
+    settings.type = 'button';
+    settings.textContent = 'Svårighetsgrad';
+    settings.setAttribute('aria-label', 'Svårighetsgrad och profil för ' + name);
+    settings.addEventListener('click', () => openDifficulty(name));
+    card.appendChild(settings);
     list.appendChild(card);
   });
 }
@@ -309,7 +331,9 @@ function loadCharacter(name, charData) {
   setCurrentCharacter(name);
   const s = applyCharacterChoices(charData.state);
   nameInput.value = name;
-  syncName();
+  nameplate.textContent = name;
+  rewardGoal = charData.goal || null;
+  restoreStamps(charData.stamps);
   resources.emeralds = charData.emeralds || 0;
   resources.diamonds = charData.diamonds || 0;
   resources.rubies = charData.rubies || 0;
@@ -318,7 +342,7 @@ function loadCharacter(name, charData) {
   ownedPixelPets.clear();
   (charData.ownedPixelPets || []).forEach((id) => ownedPixelPets.add(id));
   activePixelPet = ownedPixelPets.has(charData.activePixelPet) ? charData.activePixelPet : null;
-  safeSetLearningProgress(charData.learningProgress);
+  setLearningProgress(charData.learningProgress);
   Object.keys(s).forEach((type) => {
     if (choices[type]) updatePressedStates(type);
   });
@@ -374,7 +398,11 @@ if (previewRotation) {
 
 startGameButton.addEventListener("click", () => {
   const name = nameInput.value.trim();
-  if (!validateCharacterName(true)) return;
+  if (!validateCharacterName(true)) {
+    goToStep(0);
+    nameInput.focus();
+    return;
+  }
   const data = getSaveData();
   if (currentCharacter && currentCharacter !== name) {
     delete data.characters[currentCharacter];
@@ -388,7 +416,7 @@ startGameButton.addEventListener("click", () => {
       ownedBrainrots: [],
       ownedPixelPets: [],
       activePixelPet: null,
-      learningProgress: cloneLearningProgress(DEFAULT_LEARNING_PROGRESS),
+      learningProgress: cloneLearningProgress(learningProgress),
     };
   }
   setCurrentCharacter(name);
@@ -398,15 +426,17 @@ startGameButton.addEventListener("click", () => {
 });
 
 newCharacterBtn.addEventListener("click", () => {
+  setCurrentCharacter(null);
+  rewardGoal = null;
+  expeditionStamps.clear();
   resetToDefaults();
-  safeSetLearningProgress(DEFAULT_LEARNING_PROGRESS);
+  setLearningProgress(DEFAULT_LEARNING_PROGRESS);
   resources.emeralds = 0;
   resources.diamonds = 0;
   resources.rubies = 0;
   ownedBrainrots.clear();
   ownedPixelPets.clear();
   activePixelPet = null;
-  setCurrentCharacter(null);
   showCreator();
 });
 

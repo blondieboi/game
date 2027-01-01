@@ -380,6 +380,51 @@ var learningProgress = {
   logic: { level: 1, recent: [], answered: [] },
 };
 
+var hudPause = document.querySelector('#hud-pause');
+var goalTracker = document.querySelector('#goal-tracker');
+var gemAction = document.querySelector('#gem-action');
+var controlsHelp = document.querySelector('.controls-help');
+var rewardGoal = null;
+var expeditionStamps = new Set();
+var trailButton = document.querySelector('#trail-button');
+var trailName = document.querySelector('#trail-name');
+var trailArrow = document.querySelector('#trail-arrow');
+var trailDistance = document.querySelector('#trail-distance');
+var trailProgress = document.querySelector('#trail-progress');
+var trailDialog = document.querySelector('#trail-dialog');
+var trailList = document.querySelector('#trail-list');
+var trailSummary = document.querySelector('#trail-summary');
+
+var TRAIL_STOPS = [
+  {
+    id: 'mill', name: 'Kvarnängen', kind: 'emerald', x: 0, z: -14,
+    task: 'Matte', clue: 'Följ stigen till väderkvarnen.',
+    landing: { x: -1.6, z: -9, yaw: Math.PI - 0.07 },
+  },
+  {
+    id: 'pond', name: 'Näckrosdammen', kind: 'diamond', x: -6, z: 8,
+    task: 'Läsning', clue: 'Leta vid början av träbron.',
+    landing: { x: -2.2, z: 6.6, yaw: -Math.PI / 2 },
+  },
+  {
+    id: 'ruins', name: 'Stjärnruinen', kind: 'logic', x: 19, z: 19,
+    task: 'Logik', clue: 'Hitta rubinen framför den stora stjärnan.',
+    landing: { x: 12, z: 14, yaw: Math.PI / 4 },
+  },
+];
+var selectedStop = null;
+var gemAssets = {};
+
+var terrainPads = [
+  { x: 0, z: 0, radius: 7 },
+  { x: storePosition.x, z: storePosition.z, radius: 6.8 },
+  { x: labPosition.x, z: labPosition.z, radius: 7 },
+  { x: -18, z: 18, radius: 5.5 },
+  { x: 23, z: 23, radius: 9 },
+  { x: -12, z: 8, radius: 11 },
+  { x: 0, z: -21, radius: 7 },
+];
+
 var gameUI = {
   nearStore: false,
   nearLab: false,
@@ -387,6 +432,5 @@ var gameUI = {
   labOpen: false,
   inventoryOpen: false,
   gamePaused: false,
-  lockTransition: false,
-  pointerLocked: false,
+  target: null,
 };
